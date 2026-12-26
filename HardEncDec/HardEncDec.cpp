@@ -239,10 +239,21 @@ static void checkDestination(const fs::path& target, uintmax_t needed) {
     }
 }
 
+// Include a leading dot in the match. path::extension() is empty for ".key".
+static std::string fileSuffix(const fs::path& path) {
+    auto name = utf8(path.filename());
+    const auto dot = name.rfind('.');
+    if (dot == std::string::npos) return {};
+    name.erase(0, dot);
+    std::transform(name.begin(), name.end(), name.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name;
+}
+
 static void warnScratchFiles(const fs::path& directory) {
     std::error_code ec;
     for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->path().extension() == ".hedtmp") {
+        if (fileSuffix(it->path()) == ".hedtmp") {
             std::cerr << "Warning: " << utf8(directory)
                       << " contains temporary files. They may be active or contain private data.\n";
             break;
@@ -519,6 +530,18 @@ static bool isLink(const fs::path& path) {
 #endif
 }
 
+static fs::path checkedScanRoot(const fs::path& path) {
+    // A trailing slash or "/." makes a link look like its target. Inspect each
+    // component before following the next one, including before any "..".
+    fs::path prefix = path.root_path();
+    for (const auto& part : path.relative_path()) {
+        if (part.empty() || part == ".") continue;
+        prefix /= part;
+        if (isLink(prefix)) throw std::runtime_error("Refusing to follow a directory link");
+    }
+    return prefix.empty() ? fs::path(".") : prefix;
+}
+
 struct Scan {
     std::vector<BatchInput> files;
     size_t errors = 0;
@@ -538,9 +561,7 @@ static Scan collectFiles(const Options& options, const std::vector<fs::path>& in
         else ++skipped;
     };
     auto inspectEntry = [&](const fs::path& item) {
-        auto extension = utf8(item.extension());
-        std::transform(extension.begin(), extension.end(), extension.begin(),
-            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto extension = fileSuffix(item);
         if (extension == ".key" || extension == ".hedtmp" ||
             (!options.key.empty() && fs::equivalent(item, options.key))) {
             ++skipped;
@@ -564,12 +585,12 @@ static Scan collectFiles(const Options& options, const std::vector<fs::path>& in
                 add(path, inspectFile(path, true), true);
                 continue;
             }
+            if (options.recursive) directories.push_back(checkedScanRoot(path));
         } catch (const std::runtime_error& error) {
             scan.report(path, error.what());
             continue;
         }
         if (!options.recursive) throw std::runtime_error("Use --recursive with a directory: " + utf8(path));
-        directories.push_back(path);
     }
     while (!directories.empty()) {
         auto path = std::move(directories.back());

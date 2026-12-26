@@ -230,7 +230,7 @@ class Quick(Case):
 
     def test_inspection(self):
         (self.root / 'file').write_bytes(V3)
-        self.assertIn(b'5.0.0', self.call('--version'))
+        self.assertIn(b'5.0.1', self.call('--version'))
         out = self.call('--info', 'file')
         self.assertIn(b'Unverified header', out)
         self.assertIn(b'Payload: 15 bytes', out)
@@ -466,6 +466,49 @@ class Changes(Case):
 
 
 class Batch(Case):
+    @unittest.skipUnless(os.name == 'posix', 'Directory symlinks')
+    def test_linked_directory_arguments(self):
+        nested = self.root / 'real' / 'sub'
+        nested.mkdir(parents=True)
+        (nested / 'private').write_bytes(V5)
+        (self.root / 'alias').symlink_to('real', target_is_directory=True)
+        for path in ('alias', 'alias/', 'alias/.', './alias//./', 'alias/sub', 'alias/sub/..',
+                     'real/../alias/', str(self.root / 'alias') + '/.'):
+            with self.subTest(path=path):
+                out = self.call('--info', '--recursive', path, status=1)
+                self.assertIn(b'Refusing to follow a directory link', out)
+                self.assertNotIn(b'Unverified header', out)
+        for path in ('real/', 'real/./', 'real/sub/..', '.'):
+            with self.subTest(path=path):
+                out = self.call('--info', '--recursive', path)
+                self.assertIn(b'Completed 1 of 1', out)
+        (self.root / 'other').write_bytes(V3)
+        out = self.call('--info', '--recursive', 'other', 'alias/.', status=1)
+        self.assertIn(b'Scan incomplete', out)
+        self.assertIn(b'Completed 1 of 1', out)
+        self.assertNotIn(b'private', out)
+
+    def test_reserved_filenames(self):
+        folder = self.root / 'folder'
+        folder.mkdir()
+        (folder / 'plain').write_bytes(b'plain file')
+        (folder / 'encrypted').write_bytes(V3)
+        for name in ('.key', '.hedtmp', '.KEY', '.HEdTmp', 'other.key', 'item.hedtmp'):
+            reserved = folder / name
+            try:
+                for data, args, code in [(V5, ['--info'], 0), (b'plain', ['--encrypt', '--password'], 2)]:
+                    with self.subTest(name=name, args=args):
+                        reserved.write_bytes(data)
+                        result = subprocess.run([EXE, *args, '--recursive', 'folder'], cwd=self.root,
+                                                input=b'', capture_output=True, timeout=10)
+                        self.assertEqual(result.returncode, code, result)
+                        self.assertIn(b'Batch: 1 file(s)', result.stdout)
+                        self.assertIn(b'encrypted' if code == 0 else b'plain', result.stdout)
+                        self.assertEqual(reserved.read_bytes(), data)
+            finally:
+                reserved.unlink(missing_ok=True)
+            self.assert_clean()
+
     def test_selection_and_errors(self):
         for name in ['one', 'two']:
             (self.root / name).write_bytes(V3)

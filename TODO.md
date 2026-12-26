@@ -100,6 +100,13 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Commit the input and permission changes with their tests.
 
 ## 3 — Recursive scan boundaries
-- [ ] Refuse directory links with trailing separators or dots and skip reserved dotfiles in recursive scans.
-- [ ] Reread traversal and filtering, test real folders and links, run the full Linux suite and media checks, fix issues and refresh the Linux build.
-- [ ] Commit the scan changes, tests and release notes together.
+- [x] Refuse directory links with trailing separators or dots and skip reserved dotfiles in recursive scans.
+- [x] Reread traversal and filtering, test real folders and links, run the full Linux suite and media checks, fix issues and refresh the Linux build.
+- [x] Commit the scan changes, tests and release notes together.
+
+### 5.0.1 release notes
+
+- Linux now handles closed output pipes and file-size limits through normal write errors. Both decryption failures removed the scratch file and preserved existing destinations in testing.
+- Redirected input rejects Backspace and DEL. The CLI warns if the owner lacks read permission after a save. Recursive scans reject linked directory paths and skip exact reserved dotfiles.
+- All 30 Linux regression tests and 16 sanitizer reruns passed. The ZIP and MP4 recovered byte for byte with disposable key files and Unicode passwords. The v5 format remains compatible with 5.0.0.
+- Native Windows compilation and terminal behavior remain untested.

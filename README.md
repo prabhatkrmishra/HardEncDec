@@ -1,4 +1,4 @@
-# HardEncDec 5.0
+# HardEncDec 5.0.1
 
 HardEncDec encrypts files on Linux and Windows with OpenSSL AES-256-GCM.
 **Every new encryption uses v5** in the menu, command line and batch mode.
@@ -110,8 +110,11 @@ Batch writes always number conflicts and reject `--output` and `--overwrite`.
 Without an explicit operation, choose what to do for each supplied file.
 
 Folders require `--recursive` and an explicit operation. The program lists files
-before writing and skips symbolic links, the active key, `.key` and `.hedtmp`
-files. A scan error names the inaccessible file or folder. HardEncDec continues
+before writing and skips symbolic links and the active key. A supplied directory
+path cannot pass through a symbolic link, even with a trailing slash or `/.`.
+The scan also skips names ending in `.key` or `.hedtmp` regardless of case,
+including those exact dotfiles.
+A scan error names the inaccessible file or folder. HardEncDec continues
 with readable entries and returns status 1 for a partial batch.
 Recursive encryption skips files that look encrypted. Recursive decryption,
 verification and inspection select only files that look encrypted. The header
@@ -232,9 +235,10 @@ Alternatively open `HardEncDec.sln`. The MSBuild project expects static
 `C:\OpenSSL-Win32` and `x86`. Override these properties for your installation.
 
 For a quick check add `-R Quick` to the CTest command. The full suite uses
-production derivation settings and can take several minutes. It includes v3
-and v4 fixtures from commits `00abefe` and `66e939d`, v5 length checks,
-directory permissions, maximum-length filenames, Unicode, empty and chunk-boundary
-sizes, wrong credentials, modified data, changes during processing, batch
-conflicts, interruption on Linux, and a 32 MiB metadata round trip. Use
+production derivation settings and can take several minutes. It includes v3,
+v4 and v5 fixtures, length checks, permission masks, recursive scans, redirected
+passwords, maximum-length filenames, Unicode, empty and chunk-boundary sizes,
+wrong credentials, modified data, changes during processing, batch conflicts
+and a 32 MiB metadata round trip. Linux tests also check cleanup after Ctrl+C,
+a closed progress pipe and a file-size limit. Use
 `-DBUILD_TESTING=OFF` to build without Python.
