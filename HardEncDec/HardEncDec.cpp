@@ -6,6 +6,7 @@
 #endif
 #include "Crypto.h"
 #include "AtomicOutput.h"
+#include "CliStyle.h"
 #include "Version.h"
 #include <climits>
 #include <cctype>
@@ -48,7 +49,7 @@ static bool getPassword(const std::string& operation, SecureString& password, bo
         if (!readInputLine(password.value, "Enter password for " + operation + ": ", true, limit)) return false;
         if (password.value.empty()) {
             if (!isInteractive()) throw std::runtime_error("Password cannot be empty");
-            std::cerr << "Password cannot be empty. Please try again.\n";
+            std::cerr << style::yellow("Password cannot be empty. Please try again.", true) << '\n';
             continue;
         }
         if (!confirm) return true;
@@ -56,34 +57,31 @@ static bool getPassword(const std::string& operation, SecureString& password, bo
         if (!readInputLine(second.value, "Confirm password for " + operation + ": ", true, limit)) return false;
         if (password.value == second.value) return true;
         if (!isInteractive()) throw std::runtime_error("Passwords do not match");
-        std::cerr << "Passwords do not match. Please try again.\n";
+        std::cerr << style::yellow("Passwords do not match. Please try again.", true) << '\n';
     }
 }
 
 static void showHeader() {
-    if (isInteractive()) std::cout << "\033[2J\033[H" << std::flush;
-    std::cout << "HardEncDec " << APP_VERSION << " | AES-256-GCM file encryption" << std::endl;
-    std::cout << "===========================================" << std::endl;
-    std::cout << std::endl;
+    if (isInteractive() && isOutputInteractive()) std::cout << style::clearScreen << std::flush;
+    std::cout << style::banner(std::string("HardEncDec ") + APP_VERSION, "AES-256-GCM file encryption");
 }
 
 static unsigned int showMenu() {
     showHeader();
-    std::cout << "1. Generate password key" << std::endl;
-    std::cout << "2. Encrypt, decrypt, verify or inspect a file" << std::endl;
-    std::cout << "0. Exit" << std::endl;
-    std::cout << std::endl;
-    std::cout << "Choose option (0-2): " << std::flush;
+    std::cout << "  " << style::boldCyan("[1]") << "  Generate password key\n"
+              << "  " << style::boldCyan("[2]") << "  Encrypt, decrypt, verify or inspect a file\n"
+              << "  " << style::boldCyan("[0]") << "  Exit\n\n"
+              << "Choose option (0-2): " << std::flush;
 
     while (true) {
         int ch = readImmediateKey();
         if (ch < 0) return 0;
         if (ch >= '0' && ch <= '2') {
-            std::cout << static_cast<char>(ch) << std::endl;
+            std::cout << static_cast<char>(ch) << '\n';
             return static_cast<unsigned int>(ch - '0');
         }
-        std::cout << "\nInvalid option. Press 0, 1 or 2." << std::endl;
-        std::cout << "Choose option (0-2): " << std::flush;
+        std::cout << '\n' << style::yellow("Invalid option. Press 0, 1 or 2.") << '\n'
+                  << "Choose option (0-2): " << std::flush;
     }
 }
 
@@ -97,16 +95,37 @@ struct Options {
 };
 
 static void usage() {
-    std::cout << "HardEncDec " << APP_VERSION << "\n"
-        "  HardEncDec [--encrypt|--decrypt|--verify|--info] [--output PATH] [--key-file PATH|--password]\n"
-        "             [--overwrite|--unique] [--restore-name] [--max-password-bytes N]\n"
-        "             [--preserve-metadata] [--expected-size BYTES] [--recursive] [--] FILE ...\n"
-        "  HardEncDec --generate-key [--output PATH]\n"
-        "  HardEncDec --version | --help\n"
-        "Encryption always writes v5 with the original length, modification time and owner read/write flags.\n"
-        "Version 3 and 4 files are supported for reading only.\n"
-        "--expected-size checks the original byte count for one --decrypt, --verify or --info input.\n"
-        "With no arguments, open the menu. Passwords are read from standard input.\n";
+    std::cout << style::boldCyan(std::string("HardEncDec ") + APP_VERSION)
+              << style::dim(" - AES-256-GCM file encryption") << "\n\n"
+              << style::bold("Usage") << "\n"
+              << "  HardEncDec [OPTIONS] [--] FILE ...\n"
+              << "  HardEncDec --generate-key [--output PATH]\n"
+              << "  HardEncDec --version | --help\n\n"
+              << style::bold("Operations") << "\n"
+              << "  --encrypt                Encrypt input file(s) to v5 format\n"
+              << "  --decrypt                Decrypt encrypted file(s)\n"
+              << "  --verify                 Authenticate without writing output\n"
+              << "  --info                   Inspect unverified header metadata\n"
+              << "  --generate-key           Generate a random 64-character key file\n\n"
+              << style::bold("Input / Output") << "\n"
+              << "  --output PATH            Output file path (single input or --generate-key)\n"
+              << "  --overwrite              Allow replacing an existing output file\n"
+              << "  --unique                 Choose a numbered filename if output exists\n"
+              << "  --restore-name           Restore original filename on --decrypt\n"
+              << "  --recursive              Process directories recursively\n"
+              << "  --preserve-metadata      Compatibility flag for v5 --encrypt\n\n"
+              << style::bold("Security") << "\n"
+              << "  --key-file PATH          Read password from a key file\n"
+              << "  --password               Read password from standard input\n"
+              << "  --max-password-bytes N   Reject passwords longer than N bytes\n"
+              << "  --expected-size BYTES    Check original size (--decrypt, --verify, or --info)\n\n"
+              << style::bold("General") << "\n"
+              << "  --version                Print version and exit\n"
+              << "  --help                   Show this help and exit\n\n"
+              << style::dim("Notes") << "\n"
+              << "  Encryption always writes v5 with length, modification time and owner r/w flags.\n"
+              << "  Version 3 and 4 files are supported for reading only.\n"
+              << "  With no arguments, open the interactive menu.\n";
 }
 
 static Options parseOptions(const std::vector<std::string>& args, std::vector<fs::path>& inputs) {
@@ -202,9 +221,11 @@ static Options parseOptions(const std::vector<std::string>& args, std::vector<fs
 
 static bool chooseCredentials(Options& options) {
     if (options.password || !options.key.empty()) return true;
-    std::cout << "Default key: " << utf8(fs::absolute("password.key")) << '\n';
+    if (isOutputInteractive()) std::cout << '\n';
+    std::cout << style::dim("Default key: " + utf8(fs::absolute("password.key"))) << '\n';
     for (;;) {
-        std::cout << "Password, default key, other key file or cancel? [p/k/f/c]: " << std::flush;
+        std::cout << "Password, default key, other key file or cancel? "
+                  << style::bold("[p/k/f/c]") << ": " << std::flush;
         int ch = readImmediateKey();
         std::cout << '\n';
         switch (ch) {
@@ -220,7 +241,7 @@ static bool chooseCredentials(Options& options) {
 
 static void pauseForKey() {
     if (!isInteractive() || inputClosed()) return;
-    std::cout << "\nPress any key to continue..." << std::endl;
+    std::cout << '\n' << style::dim("Press any key to continue...") << std::endl;
     readImmediateKey();
 }
 
@@ -254,8 +275,9 @@ static void warnScratchFiles(const fs::path& directory) {
     std::error_code ec;
     for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
         if (fileSuffix(it->path()) == ".hedtmp") {
-            std::cerr << "Warning: " << utf8(directory)
-                      << " contains temporary files. They may be active or contain private data.\n";
+            std::cerr << style::yellow("Warning: " + utf8(directory)
+                      + " contains temporary files. They may be active or contain private data.", true)
+                      << '\n';
             break;
         }
     }
@@ -281,14 +303,38 @@ static bool suggestName(const fs::path& candidate) {
 static void summarize(const std::string& operation, uintmax_t size, double derivation,
                       double processing, bool encrypted, const fs::path& target) {
     std::ostringstream report;
-    report << std::fixed << std::setprecision(3)
-           << "[DONE] " << operation << " successful!\n";
-    if (!target.empty()) report << "File saved as: " << utf8(target) << '\n';
-    report << "File size: " << humanSize(size) << "\nKey derivation: " << derivation
-           << " s\nProcessing time: " << processing << " s\nAverage speed: "
-           << (processing > 0 ? size / processing / 1e6 : 0)
-           << " MB/s\nAuthentication: " << (encrypted ? "Tag created" : "Verified")
-           << "\nTotal active time: " << derivation + processing << " s\n";
+    auto fmtSeconds = [](double seconds) {
+        std::ostringstream s;
+        s << std::fixed << std::setprecision(3) << seconds << " s";
+        return s.str();
+    };
+    auto fmtSpeed = [&]() {
+        std::ostringstream s;
+        s << std::fixed << std::setprecision(3)
+          << (processing > 0 ? size / processing / 1e6 : 0) << " MB/s";
+        return s.str();
+    };
+    if (isOutputInteractive()) {
+        report << '\n' << style::rule(48) << '\n'
+               << style::green("[DONE] " + operation + " successful!") << '\n';
+        if (!target.empty()) report << style::field("File saved as:", utf8(target), 20);
+        report << style::field("File size:", humanSize(size), 20)
+               << style::field("Key derivation:", fmtSeconds(derivation), 20)
+               << style::field("Processing time:", fmtSeconds(processing), 20)
+               << style::field("Average speed:", fmtSpeed(), 20)
+               << style::field("Authentication:", encrypted ? "Tag created" : "Verified", 20)
+               << style::field("Total active time:", fmtSeconds(derivation + processing), 20)
+               << style::rule(48) << '\n';
+    } else {
+        report << std::fixed << std::setprecision(3)
+               << "[DONE] " << operation << " successful!\n";
+        if (!target.empty()) report << "File saved as: " << utf8(target) << '\n';
+        report << "File size: " << humanSize(size) << "\nKey derivation: " << derivation
+               << " s\nProcessing time: " << processing << " s\nAverage speed: "
+               << (processing > 0 ? size / processing / 1e6 : 0)
+               << " MB/s\nAuthentication: " << (encrypted ? "Tag created" : "Verified")
+               << "\nTotal active time: " << derivation + processing << " s\n";
+    }
     std::cout << report.str() << std::flush;
 }
 
@@ -307,7 +353,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     if (size < 0 || !input.seekg(0)) throw std::runtime_error("Cannot seek input: " + utf8(filename));
     if (initial->size != static_cast<uintmax_t>(size)) throw std::runtime_error("Input size changed");
     const bool encryptedHint = format::looksEncrypted(input, size);
-    std::cout << "Input: " << utf8(filename) << std::endl;
+    std::cout << style::cyan("Input: " + utf8(filename)) << std::endl;
     auto operation = options.operation;
     if (operation == Operation::Ask) operation = chooseOperation(encryptedHint);
     if (operation == Operation::Cancel) return false;
@@ -319,7 +365,9 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     }
     SecureString name;
     if (encrypt) {
-        if (encryptedHint) std::cerr << "Warning: this file may already be encrypted.\n";
+        if (encryptedHint) {
+            std::cerr << style::yellow("Warning: this file may already be encrypted.", true) << '\n';
+        }
         name.value = utf8(filename.filename());
     }
     auto header = encrypt ? format::create(name.value.size(), size) : format::read(input, size);
@@ -331,19 +379,37 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     }
     const int version = header.version();
     if (operation == Operation::Info) {
-        std::cout << "Unverified header | HardEncDec v" << version << "\n"
-                  << "AES-256-GCM | PBKDF2-HMAC-SHA256 | " << PBKDF2_ITERATIONS << " iterations\n"
-                  << "File size: " << size << " bytes\nPayload: " << payloadSize
-                  << " bytes\nEncrypted filename: " << header.nameLength << " bytes\n"
-                  << "Encrypted timestamp and permissions: " << (header.metadata() ? "yes" : "no") << "\n"
-                  << (header.metadata() ? "Stored payload length matches the file.\n"
-                      : options.expectedSize ? "No stored length. Supplied original byte count matches.\n"
-                      : "No stored length. Use --expected-size with the known original byte count.\n")
-                  << "Use --verify to authenticate the file.\n";
+        if (isOutputInteractive()) {
+            std::cout << '\n' << style::rule(48) << '\n'
+                      << style::boldCyan("Unverified header | HardEncDec v" + std::to_string(version)) << '\n'
+                      << style::dim("AES-256-GCM | PBKDF2-HMAC-SHA256 | "
+                                    + std::to_string(PBKDF2_ITERATIONS) + " iterations") << '\n'
+                      << style::field("File size:", std::to_string(size) + " bytes", 24)
+                      << style::field("Payload:", std::to_string(payloadSize) + " bytes", 24)
+                      << style::field("Encrypted filename:", std::to_string(header.nameLength) + " bytes", 24)
+                      << style::field("Timestamp/permissions:", header.metadata() ? "yes" : "no", 24)
+                      << '\n'
+                      << style::dim(header.metadata() ? "Stored payload length matches the file."
+                          : options.expectedSize ? "No stored length. Supplied original byte count matches."
+                          : "No stored length. Use --expected-size with the known original byte count.") << '\n'
+                      << style::dim("Use --verify to authenticate the file.") << '\n'
+                      << style::rule(48) << '\n';
+        } else {
+            std::cout << "Unverified header | HardEncDec v" << version << "\n"
+                      << "AES-256-GCM | PBKDF2-HMAC-SHA256 | " << PBKDF2_ITERATIONS << " iterations\n"
+                      << "File size: " << size << " bytes\nPayload: " << payloadSize
+                      << " bytes\nEncrypted filename: " << header.nameLength << " bytes\n"
+                      << "Encrypted timestamp and permissions: " << (header.metadata() ? "yes" : "no") << "\n"
+                      << (header.metadata() ? "Stored payload length matches the file.\n"
+                          : options.expectedSize ? "No stored length. Supplied original byte count matches.\n"
+                          : "No stored length. Use --expected-size with the known original byte count.\n")
+                      << "Use --verify to authenticate the file.\n";
+        }
         return true;
     }
     const std::string label = encrypt ? "Encryption" : verify ? "Verification" : "Decryption";
-    std::cout << label << " (v" << version << ")\n";
+    if (isOutputInteractive()) std::cout << '\n';
+    std::cout << style::bold(label + " (v" + std::to_string(version) + ")") << '\n';
     auto& target = options.output;
     bool offerName = isInteractive() && operation == Operation::Decrypt && target.empty()
         && (!batch || options.operation == Operation::Ask)
@@ -381,7 +447,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
                 throw std::runtime_error("Output filename is too long. Choose a shorter --output path");
             }
             if (options.unique && !shortened) target = availablePath(target);
-            std::cout << "Output: " << utf8(target) << std::endl;
+            std::cout << style::cyan("Output: " + utf8(target)) << std::endl;
             expected = inspectFile(target);
             if (expected && (shortened || options.unique)) {
                 throw std::runtime_error("Output appeared during selection");
@@ -406,7 +472,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     SecureString& password = reuse ? *batch->password : local;
     if (options.password) {
         if (password.value.empty()) {
-            if (isInteractive()) std::cout << "Ctrl+R toggles password visibility. Esc cancels.\n";
+            if (isInteractive()) std::cout << style::dim("Ctrl+R toggles password visibility. Esc cancels.") << '\n';
             // Never reuse a partial or unconfirmed password on the next file.
             if (!getPassword(label, local, encrypt, options.limit)) return false;
             if (reuse) {
@@ -415,7 +481,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
             }
         }
     } else {
-        std::cout << "Key file: " << utf8(fs::absolute(options.key)) << std::endl;
+        std::cout << style::dim("Key file: " + utf8(fs::absolute(options.key))) << std::endl;
         keyState = inspectFile(options.key, true);
         if (!keyState) throw std::runtime_error("Key file not found: " + utf8(options.key));
         if (batch && batch->key && batch->key != keyState) {
@@ -442,6 +508,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     };
     InterruptGuard guard;
     checkFiles();
+    if (isOutputInteractive()) std::cout << '\n';
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     Cipher cipher(header, password, encrypt);
@@ -486,7 +553,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     const double processing = std::chrono::duration<double>(Clock::now() - derived - promptTime).count();
     if (!encrypt && !name.value.empty()) {
         for (auto& c : name.value) if (static_cast<unsigned char>(c) < 32 || c == 127) c = '?';
-        std::cout << "Original filename: " << name.value << '\n';
+        std::cout << style::dim("Original filename: " + name.value) << '\n';
     }
     summarize(label, payloadSize, std::chrono::duration<double>(derived - start).count(),
               processing, encrypt, target);
@@ -497,17 +564,22 @@ static void generateKey(const fs::path& filename) {
     SecureString key;
     generateRandomPassword(key.value, 64);
     saveKey(key.value, filename);
-    std::cout << "Key saved to " << utf8(fs::absolute(filename)) << "\nStore this file securely!\n";
+    if (isOutputInteractive()) std::cout << '\n' << style::rule(48) << '\n';
+    std::cout << style::green("Key saved to " + utf8(fs::absolute(filename))) << '\n'
+              << style::yellow("Store this file securely!") << '\n';
+    if (isOutputInteractive()) std::cout << style::rule(48) << '\n';
 }
 
 static int guarded(auto task) {
     try {
         return task();
     } catch (const Cancelled&) {
-        std::cerr << "Cancelled.\n";
+        if (isErrorInteractive() && isOutputInteractive()) std::cerr << '\n';
+        std::cerr << style::yellow("Cancelled.", true) << '\n';
         return 2;
     } catch (const std::exception& ex) {
-        std::cerr << "Error: " << ex.what() << std::endl;
+        if (isErrorInteractive() && isOutputInteractive()) std::cerr << '\n';
+        std::cerr << style::red(std::string("Error: ") + ex.what(), true) << std::endl;
         return 1;
     }
 }
@@ -548,7 +620,7 @@ struct Scan {
 
     void report(const fs::path& path, const std::string& message) {
         ++errors;
-        std::cerr << "Cannot scan " << utf8(path) << ": " << message << '\n';
+        std::cerr << style::yellow("Cannot scan " + utf8(path) + ": " + message, true) << '\n';
     }
 };
 
@@ -636,14 +708,22 @@ static int runBatch(Options options, const std::vector<fs::path>& inputs) {
     }
     const auto scan = collectFiles(options, inputs);
     const auto& files = scan.files;
-    if (scan.errors) std::cerr << "Scan incomplete. " << scan.errors << " path(s) inaccessible.\n";
+    if (scan.errors) {
+        std::cerr << style::yellow("Scan incomplete. " + std::to_string(scan.errors)
+                  + " path(s) inaccessible.", true) << '\n';
+    }
     if (files.empty()) throw std::runtime_error("No matching files to process");
-    std::cout << "Batch: " << files.size() << " file(s). Existing files will be kept.\n";
+    if (isOutputInteractive()) std::cout << '\n';
+    std::cout << style::bold("Batch: " + std::to_string(files.size())
+              + " file(s). Existing files will be kept.") << '\n';
+    const auto batchStart = std::chrono::steady_clock::now();
     size_t completed = 0;
     for (size_t i = 0; i < files.size(); ++i) {
         const auto& entry = files[i];
         options.input = entry.path;
-        std::cout << "[" << i + 1 << "/" << files.size() << "] " << utf8(options.input) << std::endl;
+        if (isOutputInteractive()) std::cout << '\n' << style::rule(48) << '\n';
+        std::cout << style::dim("[" + std::to_string(i + 1) + "/" + std::to_string(files.size()) + "]")
+                  << ' ' << style::bold(utf8(options.input)) << std::endl;
         if (batch.key && inspectFile(options.key, true) != batch.key) {
             throw std::runtime_error("Key file changed between files");
         }
@@ -661,8 +741,20 @@ static int runBatch(Options options, const std::vector<fs::path>& inputs) {
         if (inputClosed() || (batch.password && batch.password->value.empty())) return 1;
         if (result == 0) ++completed;
     }
-    std::cout << "Completed " << completed << " of " << files.size() << " files.\n";
-    return completed == files.size() && scan.errors == 0 ? 0 : 1;
+    const bool allGood = completed == files.size() && scan.errors == 0;
+    const std::string summary = "Completed " + std::to_string(completed) + " of "
+        + std::to_string(files.size()) + " files.";
+    if (isOutputInteractive()) {
+        const double elapsed = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - batchStart).count();
+        std::cout << '\n' << style::rule(48) << '\n'
+                  << (allGood ? style::green(summary) : style::yellow(summary))
+                  << style::dim("  Total time: " + formatDuration(elapsed)) << '\n'
+                  << style::rule(48) << '\n';
+    } else {
+        std::cout << summary << '\n';
+    }
+    return allGood ? 0 : 1;
 }
 
 static int run(const std::vector<std::string>& args) {
@@ -687,7 +779,10 @@ static int run(const std::vector<std::string>& args) {
             return result;
         }
         const bool done = processFile(options);
-        if (!done) std::cerr << "Cancelled.\n";
+        if (!done) {
+            if (isErrorInteractive() && isOutputInteractive()) std::cerr << '\n';
+            std::cerr << style::yellow("Cancelled.", true) << '\n';
+        }
         if (done && options.operation == Operation::Ask) pauseForKey();
         return done ? 0 : 2;
     }
@@ -698,10 +793,12 @@ static int run(const std::vector<std::string>& args) {
         if (option == 0) break;
         const int result = guarded([&]() {
             if (option == 1) {
+                std::cout << style::section("Generate Password Key");
                 const auto name = getInput("New key path [Enter for password.key]: ");
                 if (inputClosed()) return 2;
                 generateKey(name.empty() ? fs::path("password.key") : nativePath(name));
             } else {
+                std::cout << style::section("File Operation");
                 Options options;
                 options.input = nativePath(getInput("Enter file path: "));
                 if (options.input.empty() || !processFile(options)) return 2;
@@ -719,21 +816,22 @@ static int run(const std::vector<std::string>& args) {
 #ifdef _WIN32
 struct ConsoleOutput {
     UINT codePage = GetConsoleOutputCP();
-    HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD mode{};
-    bool console = GetConsoleMode(handle, &mode) != 0;
+    HANDLE outHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE errHandle = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD outMode{};
+    DWORD errMode{};
+    bool outConsole = GetConsoleMode(outHandle, &outMode) != 0;
+    bool errConsole = GetConsoleMode(errHandle, &errMode) != 0;
     ConsoleOutput() {
-        if (console) {
-            SetConsoleOutputCP(CP_UTF8);
-            SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-        }
+        if (outConsole || errConsole) SetConsoleOutputCP(CP_UTF8);
+        if (outConsole) SetConsoleMode(outHandle, outMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        if (errConsole) SetConsoleMode(errHandle, errMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
     }
     ~ConsoleOutput() { restore(); }
     void restore() const {
-        if (console) {
-            SetConsoleMode(handle, mode);
-            SetConsoleOutputCP(codePage);
-        }
+        if (outConsole) SetConsoleMode(outHandle, outMode);
+        if (errConsole) SetConsoleMode(errHandle, errMode);
+        if (outConsole || errConsole) SetConsoleOutputCP(codePage);
     }
 };
 static ConsoleOutput& consoleOutput() {
@@ -747,7 +845,11 @@ void checkDerivationCancelled() {
     // The OpenSSL call cannot be interrupted. Unwinding would wait for its
     // future. Only during derivation, before any scratch file is opened, the
     // CLI can stop together with the worker without leaving a partial output.
-    std::cerr << "\nCancelled.\n" << std::flush;
+    const bool cleared = isOutputInteractive();
+    if (cleared) std::cout << style::clearLine << std::flush;
+    const char* prefix = cleared ? "" : "\n";
+    if (supportsColor(true)) std::cerr << prefix << "\033[33mCancelled.\033[0m\n" << std::flush;
+    else std::cerr << prefix << "Cancelled.\n" << std::flush;
 #ifdef _WIN32
     consoleOutput().restore();
 #endif

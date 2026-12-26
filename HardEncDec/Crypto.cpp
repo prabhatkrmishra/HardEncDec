@@ -1,5 +1,6 @@
 #include "Crypto.h"
 #include "AtomicOutput.h"
+#include "CliStyle.h"
 #include <algorithm>
 #include <bit>
 #include <climits>
@@ -67,22 +68,26 @@ Cipher::Cipher(const format::Header& header, const SecureString& password, bool 
         throw std::runtime_error("[ERROR] Failed to create cipher context");
     }
 
-    std::cout << "Deriving key...\n";
-    flushOutput();
-    const bool display = isInteractive();
+    const bool display = isOutputInteractive();
+    if (!display) {
+        std::cout << "Deriving key...\n";
+        flushOutput();
+    }
     const auto start = std::chrono::steady_clock::now();
-    auto nextUpdate = start + std::chrono::seconds(1);
+    auto nextUpdate = start;
+    size_t frame = 0;
     auto pending = std::async(std::launch::async, [&]() { return deriveKey(password, header); });
     while (pending.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout) {
         checkDerivationCancelled();
         const auto now = std::chrono::steady_clock::now();
         if (display && now >= nextUpdate) {
-            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - start);
-            std::cout << "\rDeriving key... " << elapsed.count() << " s" << std::flush;
-            nextUpdate = start + elapsed + std::chrono::seconds(1);
+            const double elapsed = std::chrono::duration<double>(now - start).count();
+            std::cout << style::clearLine << style::spinnerFrame(frame++)
+                      << " Deriving key... " << style::dim(formatDuration(elapsed)) << std::flush;
+            nextUpdate = now + std::chrono::milliseconds(100);
         }
     }
-    if (display) std::cout << "\r\033[2K" << std::flush;
+    if (display) std::cout << style::clearLine << std::flush;
     SecretBuffer key = pending.get();
     checkDerivationCancelled();
     if (!EVP_CipherInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, key.data(), header.iv(), encrypt)) {
@@ -153,7 +158,7 @@ void Cipher::process(std::ifstream& input, std::streamsize payloadSize, AtomicOu
         if (!EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, TAG_SIZE, tag)) {
             handleOpenSSLError("Setting authentication tag");
         }
-        std::cout << "Verifying authentication tag..." << std::endl;
+        std::cout << style::dim("Verifying authentication tag...") << std::endl;
     }
     int length;
     if (!EVP_CipherFinal_ex(ctx.get(), result.data(), &length)) {

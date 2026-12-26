@@ -21,6 +21,9 @@
     <ClCompile Include="EncDecUtils.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="CliStyle.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="AtomicOutput.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -30,6 +33,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="EncDecUtils.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CliStyle.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="FileFormat.h">

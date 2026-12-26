@@ -117,11 +117,13 @@
   <ItemGroup>
     <ClCompile Include="HardEncDec.cpp" />
     <ClCompile Include="EncDecUtils.cpp" />
+    <ClCompile Include="CliStyle.cpp" />
     <ClCompile Include="AtomicOutput.cpp" />
     <ClCompile Include="Crypto.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="EncDecUtils.h" />
+    <ClInclude Include="CliStyle.h" />
     <ClInclude Include="FileFormat.h" />
     <ClInclude Include="AtomicOutput.h" />
     <ClInclude Include="Crypto.h" />

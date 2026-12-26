@@ -3,6 +3,7 @@
 #ifndef ENCDEC_UTILS_H
 #define ENCDEC_UTILS_H
 
+#include "CliStyle.h"
 #include <cstdint>
 #include <chrono>
 #include <iosfwd>
@@ -28,6 +29,7 @@ void readKey(const std::filesystem::path& filename, std::string& key);
 
 bool askOverwrite();
 bool isInteractive();
+
 enum class Operation { Ask, Encrypt, Decrypt, Verify, Info, Cancel };
 Operation chooseOperation(bool looksEncrypted);
 
@@ -46,10 +48,12 @@ void flushOutput();
 std::string humanSize(uintmax_t bytes);
 class Progress {
     using Clock = std::chrono::steady_clock;
-    const bool interactive = isInteractive();
+    const bool interactive = isOutputInteractive();
     const Clock::time_point start = Clock::now();
     Clock::time_point last{};
+    bool activeLine = false;
 public:
+    ~Progress();
     void update(std::streamsize current, std::streamsize total, const std::string& operation);
 };
 

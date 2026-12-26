@@ -107,11 +107,11 @@ void readKey(const fs::path& filename, std::string& key) {
 
 Operation chooseOperation(bool looksEncrypted) {
     if (looksEncrypted) {
-        std::cout << "This file resembles a HardEncDec encrypted file.\n";
+        std::cout << style::cyan("This file resembles a HardEncDec encrypted file.") << '\n';
     }
     for (;;) {
         std::cout << "Encrypt, decrypt, verify (v), info (i) or cancel? "
-                  << (looksEncrypted ? "[e/D/c]: " : "[E/d/c]: ") << std::flush;
+                  << style::bold(looksEncrypted ? "[e/D/c]" : "[E/d/c]") << ": " << std::flush;
         int ch = readImmediateKey();
         std::cout << '\n';
         switch (ch) {
@@ -121,7 +121,7 @@ Operation chooseOperation(bool looksEncrypted) {
         case 'v': case 'V': return Operation::Verify;
         case 'i': case 'I': return Operation::Info;
         case 'c': case 'C': case -1: return Operation::Cancel;
-        default: std::cout << "Choose e, d, v, i, c or press Enter for the default.\n";
+        default: std::cout << style::yellow("Choose e, d, v, i, c or press Enter for the default.") << '\n';
         }
     }
 }
@@ -607,7 +607,7 @@ std::string getInput(const std::string& prompt) {
 bool askOverwrite() {
     // One keypress, matching the menu. Only free text needs Enter.
     while (true) {
-        std::cout << "=> Output file exists. Overwrite? (y/n): " << std::flush;
+        std::cout << style::yellow("=> Output file exists. Overwrite?") << " " << style::bold("(y/n)") << ": " << std::flush;
         int ch = readImmediateKey();
         if (ch < 0) return false;
         char c = static_cast<char>(ch);
@@ -615,7 +615,7 @@ bool askOverwrite() {
             std::cout << c << std::endl;
             return (c == 'y' || c == 'Y');
         }
-        std::cout << "\nInvalid choice. Press y or n." << std::endl;
+        std::cout << "\n" << style::yellow("Invalid choice. Press y or n.") << std::endl;
     }
 }
 
@@ -704,20 +704,54 @@ void flushOutput() {
     if (!std::cout.flush()) throw std::runtime_error("Cannot write to standard output");
 }
 
+Progress::~Progress() {
+    if (interactive && activeLine && std::cout.good()) {
+        std::cout << '\n';
+        std::cout.flush();
+    }
+}
+
 void Progress::update(std::streamsize current, std::streamsize total, const std::string& operation) {
     const auto now = Clock::now();
     if (current != total && (!interactive || now - last < std::chrono::milliseconds(150))) return;
     last = now;
     const double seconds = std::chrono::duration<double>(now - start).count();
     const double rate = seconds > 0 ? current / seconds : 0;
-    const double fraction = total ? static_cast<double>(current) / total : 1.0;
-    std::ostringstream line;
-    line << operation << " " << static_cast<int>(fraction * 100) << "% | "
-         << humanSize(current) << " / " << humanSize(total) << " | "
-         << std::fixed << std::setprecision(1) << rate / 1e6 << " MB/s";
-    if (rate && current != total) line << " | ETA " << (total - current) / rate << " s";
-    if (interactive) std::cout << "\r\033[2K";
-    std::cout << line.str();
-    if (current == total) std::cout << '\n';
+    const double fraction = total ? std::clamp(static_cast<double>(current) / total, 0.0, 1.0) : 1.0;
+    const int percent = static_cast<int>(fraction * 100);
+    if (!interactive) {
+        std::ostringstream line;
+        line << operation << " " << percent << "% | "
+             << humanSize(current) << " / " << humanSize(total) << " | "
+             << std::fixed << std::setprecision(1) << rate / 1e6 << " MB/s";
+        if (rate && current != total) line << " | ETA " << (total - current) / rate << " s";
+        std::cout << line.str();
+        if (current == total) std::cout << '\n';
+        flushOutput();
+        return;
+    }
+
+    std::ostringstream stats;
+    stats << std::setw(3) << percent << "%  "
+          << humanSize(current) << " / " << humanSize(total) << "  "
+          << std::fixed << std::setprecision(1) << rate / 1e6 << " MB/s";
+    if (rate && current != total) stats << "  ETA " << formatDuration((total - current) / rate);
+    const std::string statsText = stats.str();
+
+    const size_t cols = terminalWidth();
+    const size_t fixedWidth = operation.size() + 2 + statsText.size() + 4;
+    const size_t barWidth = cols > fixedWidth + 10 ? std::min<size_t>(28, cols - fixedWidth - 1) : 0;
+
+    std::cout << style::clearLine << style::bold(operation) << "  ";
+    if (barWidth) {
+        std::cout << style::progressBar(fraction, barWidth, current == total) << "  ";
+    }
+    std::cout << statsText;
+    if (current == total) {
+        std::cout << '\n';
+        activeLine = false;
+    } else {
+        activeLine = true;
+    }
     flushOutput();
 }

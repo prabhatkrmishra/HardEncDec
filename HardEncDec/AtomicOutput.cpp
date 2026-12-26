@@ -1,4 +1,5 @@
 #include "AtomicOutput.h"
+#include "CliStyle.h"
 #include "EncDecUtils.h"
 #include <openssl/rand.h>
 #include <iostream>
@@ -232,8 +233,9 @@ void AtomicOutput::commit() {
     publish();
 #ifndef _WIN32
     if (!(access_ & 4)) {
-        std::cerr << "Warning: " << utf8(target_)
-                  << " was saved without owner read permission. Check the file permissions before use.\n";
+        std::cerr << style::yellow("Warning: " + utf8(target_)
+                  + " was saved without owner read permission. Check the file permissions before use.", true)
+                  << '\n';
     }
 #endif
 }

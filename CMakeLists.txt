@@ -9,6 +9,7 @@ add_executable(HardEncDec
     HardEncDec/HardEncDec.cpp
     HardEncDec/Crypto.cpp
     HardEncDec/EncDecUtils.cpp
+    HardEncDec/CliStyle.cpp
     HardEncDec/AtomicOutput.cpp)
 target_compile_features(HardEncDec PRIVATE cxx_std_20)
 target_link_libraries(HardEncDec PRIVATE OpenSSL::Crypto Threads::Threads)
