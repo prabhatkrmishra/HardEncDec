@@ -31,3 +31,9 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Add cursor movement and editing for interactive paths and masked passwords.
 - [x] Reread the editor, test terminal behavior and fix bugs before refreshing the Linux build.
 - [x] Commit the editor, fixes and regression coverage together.
+
+## Phase 6 — Full paths in the terminal
+
+- [x] Show the complete input across terminal rows while keeping passwords masked.
+- [x] Reread the display code, test wrapped edits and fix issues before refreshing the Linux build.
+- [x] Commit the display and regression fixes together.

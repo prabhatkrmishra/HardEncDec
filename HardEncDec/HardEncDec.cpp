@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <climits>
+#include <clocale>
 #include <filesystem>
 
 #include "EncDecUtils.h"
@@ -484,6 +485,7 @@ int wmain(int argc, wchar_t* argv[]) {
     ConsoleOutput console;
 #else
 int main(int argc, char* argv[]) {
+    std::setlocale(LC_CTYPE, ""); // Use the terminal locale for UTF-8 cell widths.
 #endif
     try {
         std::vector<std::string> args;

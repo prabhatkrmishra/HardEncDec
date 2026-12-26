@@ -2,6 +2,8 @@
 #include <cctype>
 #include <cstring>
 #include <optional>
+#include <string_view>
+#include <vector>
 #include <filesystem>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -9,6 +11,7 @@
 #endif
 #include <windows.h>
 #else
+#include <cwchar>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -294,79 +297,131 @@ void eraseRange(std::string& text, size_t first, size_t last) {
     text.resize(text.size() - length);
 }
 
-size_t terminalColumns() {
+struct TerminalSize {
+    size_t columns = 80, rows = 24;
+};
+
+TerminalSize terminalSize() {
 #ifdef _WIN32
     CONSOLE_SCREEN_BUFFER_INFO info;
     if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
-        return info.srWindow.Right - info.srWindow.Left + 1;
+        return {static_cast<size_t>(info.srWindow.Right - info.srWindow.Left + 1),
+                static_cast<size_t>(info.srWindow.Bottom - info.srWindow.Top + 1)};
     }
 #else
     winsize size{};
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col) return size.ws_col;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col && size.ws_row) {
+        return {size.ws_col, size.ws_row};
+    }
 #endif
-    return 80;
+    return {};
 }
 
-// Keep the editable portion on one row. A UTF-8 character takes at most
-// its byte count in columns. Let the terminal place the cursor for wide
-// characters by saving its position before printing the text to the right.
+size_t cellWidth(std::string_view glyph) {
+    if (glyph.size() == 1) return 1;
+#ifndef _WIN32
+    std::mbstate_t state{};
+    wchar_t wc;
+    if (std::mbrtowc(&wc, glyph.data(), glyph.size(), &state) == glyph.size()) {
+        const int cells = ::wcwidth(wc);
+        if (cells >= 0) return static_cast<size_t>(cells);
+    }
+#endif
+    // Reserve room for a wide character if the terminal width is unknown.
+    return 2;
+}
+
+void moveUp(size_t rows) {
+    if (rows) std::cout << "\033[" << rows << 'A';
+}
+
+// Wrap explicitly, leaving the rightmost column for the insertion cursor.
+// This avoids depending on whether the terminal wraps at the last column
+// immediately or only after receiving the next character.
 class LineDisplay {
 public:
     LineDisplay(const std::string& prompt, bool masked) : masked(masked) {
-        const size_t columns = terminalColumns();
-        if (prompt.size() + 12 > columns) {
-            std::cout << prompt << '\n';
-        } else {
-            label = prompt;
-        }
-        width = std::max<size_t>(columns, 8) - label.size() - 3;
+        if (prompt.size() + 12 > size.columns) std::cout << prompt << '\n';
+        else label = prompt;
         std::cout << label << std::flush;
+        // The suggested output path in a prompt may itself contain Unicode.
+        for (size_t i = 0; i < label.size();) {
+            const size_t next = nextChar(label, i);
+            column += cellWidth(std::string_view(label).substr(i, next - i));
+            i = next;
+        }
     }
 
     void draw(const std::string& text, size_t cursor, size_t appended) {
-        // Keep ordinary typing and pastes cheap until the line must scroll.
-        if (appended && !start && text.size() <= width) {
-            if (masked) std::cout << '*';
-            else std::cout.write(text.data() + cursor - appended, appended);
-            std::cout.flush();
+        if (appended) {
+            const auto glyph = masked ? std::string_view("*") :
+                std::string_view(text).substr(cursor - appended, appended);
+            const size_t cells = cellWidth(glyph);
+            if (column && column + cells >= size.columns) {
+                std::cout << "\r\n";
+                column = 0;
+                if (row + 1 < size.rows) ++row;
+            }
+            column += cells;
+            std::cout << glyph << std::flush;
             return;
         }
-        std::string stars;
-        if (masked) {
-            size_t before = 0;
-            for (size_t i = 0; i < text.size(); i = nextChar(text, i)) {
-                stars += '*';
-                if (i < cursor) ++before;
-            }
-            cursor = before;
-        }
-        const auto& line = masked ? stars : text;
-        if (line.size() <= width) start = 0;
-        // Include the whole character under the cursor even at the right edge.
-        if (start > cursor || nextChar(line, cursor) > start + width) {
-            const auto left = std::min(width / 2, width - 4);
-            start = cursor > left ? cursor - left : 0;
-            while (start < cursor && (line[start] & 0xc0) == 0x80) ++start;
-        }
-        size_t end = std::min(start + width, line.size());
-        while (end < line.size() && (line[end] & 0xc0) == 0x80) --end;
 
-        std::cout << "\r\033[2K" << label;
-        if (start) std::cout << '<';
-        std::cout.write(line.data() + start, cursor - start);
-        if (cursor < line.size()) {
-            std::cout << "\033[s";
-            std::cout.write(line.data() + cursor, end - cursor);
-            if (end < line.size()) std::cout << '>';
-            std::cout << "\033[u";
+        // Construct only the visible representation. Never copy password
+        // bytes into the display buffer, even while inserting in the middle.
+        std::string line = label;
+        size_t caret = label.size();
+        if (masked) {
+            for (size_t i = 0; i < text.size(); i = nextChar(text, i)) {
+                line += '*';
+                if (i < cursor) ++caret;
+            }
+        } else {
+            line += text;
+            caret += cursor;
+        }
+
+        std::vector<size_t> starts{0};
+        column = 0;
+        for (size_t i = 0; i < line.size();) {
+            const size_t next = nextChar(line, i);
+            const size_t cells = cellWidth(std::string_view(line).substr(i, next - i));
+            if (column && column + cells >= size.columns) {
+                starts.push_back(i);
+                column = 0;
+            }
+            column += cells;
+            i = next;
+        }
+        const size_t caretRow = std::upper_bound(starts.begin(), starts.end(), caret) - starts.begin() - 1;
+        // Only scroll when the input is taller than the entire terminal.
+        const size_t first = starts.size() > size.rows ? std::min(caretRow, starts.size() - size.rows) : 0;
+        const size_t last = std::min(starts.size(), first + size.rows);
+        starts.push_back(line.size());
+
+        std::cout << '\r';
+        moveUp(row);
+        std::cout << "\033[2K\033[J";
+        for (size_t i = first; i < last; ++i) {
+            if (i != first) std::cout << "\r\n";
+            std::cout.write(line.data() + starts[i], starts[i + 1] - starts[i]);
+        }
+        row = caretRow - first;
+        if (caret < line.size()) {
+            // Reprint the prefix so the terminal positions the cursor using
+            // its own glyph widths, including combining marks.
+            std::cout << '\r';
+            moveUp(last - 1 - caretRow);
+            std::cout.write(line.data() + starts[caretRow], caret - starts[caretRow]);
         }
         std::cout.flush();
     }
 
 private:
+    const TerminalSize size = terminalSize();
     bool masked;
     std::string label;
-    size_t width, start = 0;
+    size_t row = 0, column = 0;
 };
 } // namespace
 
@@ -396,14 +451,12 @@ bool readInputLine(std::string& out, const std::string& prompt, bool masked) {
     size_t cursor = 0;
     for (;;) {
         int ch = input.next();
-        if (ch == EOF || ch == 3 || ch == 4) {
-            g_inputClosed = true;
+        const bool cancelled = ch == EOF || ch == 3 || ch == 4;
+        if (cancelled || ch == '\r' || ch == '\n') {
+            if (display && cursor != out.size()) display->draw(out, out.size(), 0);
             std::cout << std::endl;
-            return false;
-        }
-        if (ch == '\r' || ch == '\n') {
-            std::cout << std::endl;
-            return true;
+            if (cancelled) g_inputClosed = true;
+            return !cancelled;
         }
         if (display) {
             switch (ch) {

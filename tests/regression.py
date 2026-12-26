@@ -69,11 +69,15 @@ class Quick(Case):
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
     def test_terminal_editing(self):
+        import fcntl
         import pty
         import select
+        import struct
         import termios
-        (self.root / 'café').write_bytes(V3)
+        prefix = 'a' * 25
+        (self.root / (prefix + 'café')).write_bytes(V3)
         master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 12, 26, 0, 0))
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         settings = termios.tcgetattr(slave)
@@ -91,10 +95,13 @@ class Quick(Case):
             try:
                 prompt(b'Choose option', b'\x1b[A2')
                 # Move across a multibyte character, remove it, and insert in the middle.
-                prompt(b'Enter file path', 'c🌱é\x1b[D\x7faf\x1b[C\n'.encode())
+                prompt(b'Enter file path', (prefix + 'c🌱é\x1b[D\x7faf\x1b[C\x1b[H\n').encode())
                 text = prompt(b'[e/D/c]', b'\x1b[Dd')
                 self.assertIn(b'\x1b[2K', text)
-                self.assertIn('Input: café'.encode(), text)
+                # Both rows remain visible, even after moving back to the first.
+                self.assertIn((prefix + '\ncafé').encode(), text.replace(b'\r', b''))
+                self.assertIn(b'\x1b[1A', text)
+                self.assertIn(('Input: ' + prefix + 'café').encode(), text)
                 prompt(b'Output path', b'Xutput/ile\x1b[H\x1b[3~o\x1b[1;5Cf\x1b[F.txt'
                        b'\x1b[1;5Dnew-\n')
                 text = prompt(b'[p/k/f/c]', b'p')
@@ -108,7 +115,7 @@ class Quick(Case):
                 self.assertNotIn(b'secret', text)
                 self.assertNotIn('🍀'.encode(), text)
                 self.assertIn(b'*******', text)
-                self.assertIn(b'\x1b[s*\x1b[u', text)
+                self.assertIn(b'********', text)
             finally:
                 if proc.poll() is None:
                     proc.kill()
