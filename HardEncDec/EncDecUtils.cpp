@@ -4,6 +4,7 @@
 #include <random>
 #ifdef _WIN32
 #include <conio.h>
+#include <io.h>
 #else
 #include <termios.h>
 #include <unistd.h>
@@ -17,6 +18,7 @@
 #include <openssl/rand.h>
 
 #include "EncDecUtils.h"
+#include "AtomicOutput.h"
 
 std::string generateRandomPassword(size_t length) {
     static const std::string allowedChars =
@@ -53,24 +55,10 @@ std::string generateRandomPassword(size_t length) {
 }
 
 void saveKey(const std::string& key, const std::string& filename) {
-    std::ofstream out(filename, std::ios::binary);
-    if (!out) {
-        throw std::runtime_error("Cannot open file for writing: " + filename);
-    }
-
-    out << key;
-    if (!out.good()) {
-        throw std::runtime_error("Error writing to file: " + filename);
-    }
-    out.close();
-
-#ifndef _WIN32
-    // The key file is a plaintext secret; do not leave it world readable.
-    std::error_code ec;
-    std::filesystem::permissions(filename,
-        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-        std::filesystem::perm_options::replace, ec);
-#endif
+    if (inspectFile(filename)) throw std::runtime_error("Key already exists: " + filename);
+    AtomicOutput out(filename, std::nullopt);
+    out.write(key.data(), key.size());
+    out.commit();
 }
 
 std::string readKey(const std::string& filename) {
@@ -80,7 +68,7 @@ std::string readKey(const std::string& filename) {
     }
 
     std::string key;
-    std::getline(in, key);
+    if (!std::getline(in, key) || in.bad()) throw std::runtime_error("Could not read key file: " + filename);
     in.close();
 
     // A key file written on Windows keeps its CR, which would become part of the
@@ -96,13 +84,6 @@ std::string readKey(const std::string& filename) {
     return key;
 }
 
-
-bool fileExists(const std::string& filename) {
-    // A directory opens successfully as an ifstream, so opening is not proof that the
-    // path is a readable input. Only regular files are valid here.
-    std::error_code ec;
-    return std::filesystem::is_regular_file(filename, ec);
-}
 
 Operation chooseOperation(bool looksEncrypted) {
     if (looksEncrypted) {
@@ -234,8 +215,15 @@ std::string getInput(const std::string& prompt) {
     return input;
 }
 
-bool askOverwrite(const std::string& filename) {
-    if (!fileExists(filename)) return true;
+bool isInteractive() {
+#ifdef _WIN32
+    return _isatty(_fileno(stdin)) != 0;
+#else
+    return isatty(STDIN_FILENO) != 0;
+#endif
+}
+
+bool askOverwrite() {
 
     // One keypress, matching the menu. Only free text needs Enter.
     while (true) {

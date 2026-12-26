@@ -21,8 +21,8 @@ std::string generateRandomPassword(size_t length = 64);
 void saveKey(const std::string& key, const std::string& filename = "password.key");
 std::string readKey(const std::string& filename = "password.key");
 
-bool fileExists(const std::string& filename);
-bool askOverwrite(const std::string& filename);
+bool askOverwrite();
+bool isInteractive();
 enum class Operation { Ask, Encrypt, Decrypt, Cancel };
 Operation chooseOperation(bool looksEncrypted);
 

@@ -8,9 +8,9 @@
 
 ## Phase 2 — Data protection
 
-- [ ] Protect keys, temporary files and destinations, check incomplete I/O and propagate errors.
-- [ ] Reread the affected code, exercise failure paths and fix issues.
-- [ ] Commit the implementation and fixes together.
+- [x] Protect keys, temporary files and destinations, check incomplete I/O and propagate errors.
+- [x] Reread the affected code, exercise failure paths and fix issues.
+- [x] Commit the implementation and fixes together.
 
 ## Phase 3 — User experience
 
