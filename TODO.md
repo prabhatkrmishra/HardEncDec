@@ -14,9 +14,9 @@
 
 ## Phase 3 — User experience
 
-- [ ] Support Unicode, custom paths, clear progress, scriptable options and consistent prompts.
-- [ ] Reread the affected code, exercise the console and CLI and fix issues.
-- [ ] Commit the implementation and fixes together.
+- [x] Support Unicode, custom paths, clear progress, scriptable options and consistent prompts.
+- [x] Reread the affected code, exercise the console and CLI and fix issues.
+- [x] Commit the implementation and fixes together.
 
 ## Phase 4 — Testing and release
 

@@ -10,14 +10,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <climits>
-#include <sstream>
-#include <cctype>
 #include <filesystem>
 
 #include "EncDecUtils.h"
 #include "FileFormat.h"
 #include "AtomicOutput.h"
 #include <algorithm>
+
+namespace fs = std::filesystem;
 
 // Zeroes itself on destruction, so the derived key and plaintext chunks do not
 // survive in freed heap when an error aborts the operation part way through.
@@ -46,53 +46,16 @@ private:
 };
 
 class SecureString {
-private:
-    std::vector<char> data;
-
 public:
+    std::string value;
     SecureString() = default;
-
-    SecureString(const std::string& str) {
-        assign(str);
-    }
-
-    void assign(const std::string& str) {
-        data.assign(str.begin(), str.end());
-        data.push_back('\0');
-    }
-
-    const char* c_str() const {
-        return data.data();
-    }
-
-    size_t size() const {
-        return data.empty() ? 0 : data.size() - 1;
-    }
-
-    bool empty() const {
-        return data.size() <= 1;
-    }
-
-    ~SecureString() {
-        if (!data.empty()) {
-            OPENSSL_cleanse(data.data(), data.size());
-        }
-    }
-
-    // Prevent copying
     SecureString(const SecureString&) = delete;
     SecureString& operator=(const SecureString&) = delete;
+    ~SecureString() { clear(); }
 
-    // Allow moving
-    SecureString(SecureString&& other) noexcept : data(std::move(other.data)) {}
-    SecureString& operator=(SecureString&& other) noexcept {
-        if (this != &other) {
-            if (!data.empty()) {
-                OPENSSL_cleanse(data.data(), data.size());
-            }
-            data = std::move(other.data);
-        }
-        return *this;
+    void clear() {
+        OPENSSL_cleanse(value.data(), value.size());
+        value.clear();
     }
 };
 
@@ -103,10 +66,11 @@ static void handleOpenSSLError(const std::string& operation) {
 }
 
 static SecretBuffer deriveKey(const SecureString& password, const format::Header& header) {
-    if (password.size() > INT_MAX) throw std::runtime_error("Password exceeds OpenSSL length limit");
+    if (password.value.size() > INT_MAX) throw std::runtime_error("Password exceeds OpenSSL length limit");
+    std::cout << "Deriving key..." << std::endl;
     SecretBuffer key(AES_KEYLEN);
 
-    if (!PKCS5_PBKDF2_HMAC(password.c_str(), static_cast<int>(password.size()),
+    if (!PKCS5_PBKDF2_HMAC(password.value.c_str(), static_cast<int>(password.value.size()),
         header.salt(), SALT_SIZE,
         header.legacy() ? 100000000 : PBKDF2_ITERATIONS, EVP_sha256(),
         static_cast<int>(key.size()), key.data())) {
@@ -115,44 +79,22 @@ static SecretBuffer deriveKey(const SecureString& password, const format::Header
     return key;
 }
 
-static bool getPassword(const std::string& operation, SecureString& password) {
-    std::string tempPassword;
-    std::string confirmPassword;
-
-    auto scrub = [&]() {
-        OPENSSL_cleanse(tempPassword.data(), tempPassword.size());
-        OPENSSL_cleanse(confirmPassword.data(), confirmPassword.size());
-    };
-
-    while (true) {
-        if (!readInputLine(tempPassword, "=> Enter password for " + operation + ": ", true)) {
-            scrub();
-            return false;
-        }
-
-        if (tempPassword.empty()) {
-            scrub();
-            std::cout << "Password cannot be empty. Please try again." << std::endl;
+static bool getPassword(const std::string& operation, SecureString& password, bool confirm) {
+    for (;;) {
+        password.clear();
+        if (!readInputLine(password.value, "Enter password for " + operation + ": ", true)) return false;
+        if (password.value.empty()) {
+            if (!isInteractive()) throw std::runtime_error("Password cannot be empty");
+            std::cerr << "Password cannot be empty. Please try again.\n";
             continue;
         }
-
-        if (!readInputLine(confirmPassword, "=> Confirm password for " + operation + ": ", true)) {
-            scrub();
-            return false;
-        }
-
-        if (tempPassword == confirmPassword) {
-            break;
-        }
-
-        scrub();
-        std::cout << "\n[INVALID] Passwords do not match. Please try again.\n" << std::endl;
+        if (!confirm) return true;
+        SecureString second;
+        if (!readInputLine(second.value, "Confirm password for " + operation + ": ", true)) return false;
+        if (password.value == second.value) return true;
+        if (!isInteractive()) throw std::runtime_error("Passwords do not match");
+        std::cerr << "Passwords do not match. Please try again.\n";
     }
-
-    password.assign(tempPassword);
-    scrub();
-
-    return true;
 }
 
 static std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>
@@ -182,6 +124,7 @@ static void transformData(std::ifstream& input, std::streamsize size, AtomicOutp
     SecretBuffer buffer(BUFFER_SIZE);
     SecretBuffer result(BUFFER_SIZE + EVP_MAX_BLOCK_LENGTH);
     std::streamsize total = 0;
+    if (!size) showProgress(0, 0, operation);
     while (total < size) {
         const auto count = std::min<std::streamsize>(size - total, BUFFER_SIZE);
         format::readExact(input, buffer.data(), count);
@@ -253,7 +196,7 @@ static SecretBuffer aesDecryptFile(std::ifstream& inputFile, std::streamsize fil
         throw std::runtime_error("[ERROR] Failed to set authentication tag");
     }
 
-    // Finalize decryption and verify tag
+    std::cout << "Verifying authentication tag..." << std::endl;
     SecretBuffer decryptedBuffer(EVP_MAX_BLOCK_LENGTH);
     int finalLen;
     if (!EVP_CipherFinal_ex(ctx.get(), decryptedBuffer.data(), &finalLen)) {
@@ -267,17 +210,18 @@ static SecretBuffer aesDecryptFile(std::ifstream& inputFile, std::streamsize fil
 static void displayOriginalName(const SecretBuffer& name, size_t size) {
     // Display only after authentication. Never use the stored name as a path.
     if (size) {
-        std::cout << "\nOriginal filename: ";
-        for (size_t i = 0; i < size; ++i) {
-            const unsigned char c = name.data()[i];
-            std::cout << (c < 32 || c == 127 ? '?' : static_cast<char>(c));
+        SecureString text;
+        text.value.assign(reinterpret_cast<const char*>(name.data()), size);
+        for (auto& c : text.value) {
+            if (static_cast<unsigned char>(c) < 32 || c == 127) c = '?';
         }
+        std::cout << "\nOriginal filename: " << text.value;
     }
 }
 
 static void showHeader() {
-    std::cout << "\033[2J\033[H" << std::flush;
-    std::cout << "AES-256-GCM File Encryption/Decryption Tool" << std::endl;
+    if (isInteractive()) std::cout << "\033[2J\033[H" << std::flush;
+    std::cout << "HardEncDec 4 | AES-256-GCM file encryption" << std::endl;
     std::cout << "===========================================" << std::endl;
     std::cout << std::endl;
 }
@@ -302,41 +246,97 @@ static unsigned int showMenu() {
     }
 }
 
-// One keypress for a two-way choice, echoed back so the user can see it registered.
-static char readChoiceKey(const std::string& prompt) {
-    while (true) {
-        std::cout << prompt << std::flush;
-        int ch = readImmediateKey();
-        if (ch < 0) return '\0';
-        char c = static_cast<char>(ch);
-        if (c == 'p' || c == 'P' || c == 'k' || c == 'K') {
-            std::cout << c << std::endl;
-            return c;
+struct Options {
+    Operation operation = Operation::Ask;
+    fs::path input, output, key;
+    bool password = false, overwrite = false, generate = false;
+};
+
+static void usage() {
+    std::cout << "HardEncDec 4\n"
+        "  HardEncDec [--encrypt|--decrypt] [--output PATH] [--key-file PATH|--password]\n"
+        "             [--overwrite] [--] FILE\n"
+        "  HardEncDec --generate-key [--output PATH]\n"
+        "  HardEncDec --help\n"
+        "With no arguments, open the menu. Passwords are read from standard input.\n";
+}
+
+static Options parseOptions(const std::vector<std::string>& args) {
+    Options options;
+    bool literal = false;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const auto& arg = args[i];
+        if (literal || !arg.starts_with("--")) {
+            if (!options.input.empty() || arg.empty()) throw std::runtime_error("Expected one input file");
+            options.input = nativePath(arg);
+        } else if (arg == "--") {
+            literal = true;
+        } else if (arg == "--encrypt" || arg == "--decrypt") {
+            if (options.operation != Operation::Ask) throw std::runtime_error("Choose one operation");
+            options.operation = arg == "--encrypt" ? Operation::Encrypt : Operation::Decrypt;
+        } else if (arg == "--output" || arg == "--key-file") {
+            auto& path = arg == "--output" ? options.output : options.key;
+            if (!path.empty() || ++i >= args.size() || args[i].empty() || args[i].starts_with("--")) {
+                throw std::runtime_error("Expected one path for " + arg);
+            }
+            path = nativePath(args[i]);
+        } else if (arg == "--generate-key") options.generate = true;
+        else if (arg == "--password") options.password = true;
+        else if (arg == "--overwrite") options.overwrite = true;
+        else throw std::runtime_error("Unknown option: " + arg);
+    }
+    if (options.generate) {
+        if (options.overwrite || options.password || !options.key.empty() ||
+            !options.input.empty() || options.operation != Operation::Ask) {
+            throw std::runtime_error("Only --output can accompany --generate-key");
         }
-        std::cout << "\nInvalid choice. Press p or k." << std::endl;
+    } else {
+        if (!isInteractive() && options.password && options.operation == Operation::Ask) {
+            throw std::runtime_error("Specify --encrypt or --decrypt with redirected --password input");
+        }
+        if (options.input.empty()) throw std::runtime_error("Missing input file. See --help");
+        if (options.password && !options.key.empty()) throw std::runtime_error("Choose one password source");
+    }
+    return options;
+}
+
+static bool chooseCredentials(Options& options) {
+    if (options.password || !options.key.empty()) return true;
+    std::cout << "Default key: " << utf8(fs::absolute("password.key")) << '\n';
+    for (;;) {
+        std::cout << "Password, default key, other key file or cancel? [p/k/f/c]: " << std::flush;
+        int ch = readImmediateKey();
+        std::cout << '\n';
+        switch (ch) {
+        case 'p': case 'P': options.password = true; return true;
+        case 'k': case 'K': options.key = "password.key"; return true;
+        case 'f': case 'F':
+            options.key = nativePath(getInput("Key file path: "));
+            return !options.key.empty();
+        case 'c': case 'C': case -1: return false;
+        }
     }
 }
 
-// The menu clears the screen on every redraw, so anything worth reading gets a beat
-// to be read first. Cancellations are skipped; the user just made that choice.
 static void pauseForKey() {
-    if (!isInteractive()) return;
+    if (!isInteractive() || inputClosed()) return;
     std::cout << "\nPress any key to continue..." << std::endl;
     readImmediateKey();
 }
 
-static bool processFile(const std::string& filename, Operation operation = Operation::Ask) {
+static bool processFile(Options options) {
+    const auto& filename = options.input;
     const auto initial = inspectFile(filename, true);
-    if (!initial) throw std::runtime_error("File not found: " + filename);
+    if (!initial) throw std::runtime_error("File not found: " + utf8(filename));
     std::ifstream input(filename, std::ios::binary | std::ios::ate);
-    if (!input) throw std::runtime_error("Cannot open input: " + filename);
+    if (!input) throw std::runtime_error("Cannot open input: " + utf8(filename));
     const std::streamsize size = input.tellg();
-    if (size < 0 || !input.seekg(0)) throw std::runtime_error("Cannot seek input: " + filename);
+    if (size < 0 || !input.seekg(0)) throw std::runtime_error("Cannot seek input: " + utf8(filename));
     if (initial->size != static_cast<uintmax_t>(size)) throw std::runtime_error("Input size changed");
     const bool encryptedHint = format::looksEncrypted(input, size);
 
-    showHeader();
-    std::cout << "=> [INPUT FILE]: " << filename << std::endl;
+    std::cout << "Input: " << utf8(filename) << std::endl;
+    auto operation = options.operation;
     if (operation == Operation::Ask) operation = chooseOperation(encryptedHint);
     if (operation == Operation::Cancel) return false;
 
@@ -349,114 +349,147 @@ static bool processFile(const std::string& filename, Operation operation = Opera
 
     const bool encrypt = operation == Operation::Encrypt;
     const std::string label = encrypt ? "Encryption" : "Decryption";
-    std::string outputFilename = getOutputFilename(filename, operation);
-    std::cout << "=> [OPERATION]: " << label << std::endl;
-    std::cout << "=> [OUTPUT FILE]: " << outputFilename << std::endl;
-    std::cout << std::endl;
-
-    const auto expected = inspectFile(outputFilename);
-    if (expected && std::filesystem::equivalent(filename, outputFilename)) {
+    std::cout << label << " (v" << (encrypt || !header.legacy() ? 4 : 3) << ")\n";
+    if (options.output.empty()) {
+        options.output = getOutputFilename(filename, operation);
+        if (isInteractive() && options.operation == Operation::Ask) {
+            auto path = getInput("Output path [Enter for " + utf8(options.output) + "]: ");
+            if (inputClosed()) return false;
+            if (!path.empty()) options.output = nativePath(path);
+        }
+    }
+    const auto& target = options.output;
+    std::cout << "Output: " << utf8(target) << std::endl;
+    const auto expected = inspectFile(target);
+    if (expected && fs::equivalent(filename, target)) {
         throw std::runtime_error("Destination refers to the input file");
     }
-    if (expected && !askOverwrite()) return false;
-
-    const char choice = readChoiceKey("=> Use (p)assword or (k)ey file? [p/k]: ");
-    if (!choice) return false;
+    if (expected && !options.overwrite) {
+        if (!isInteractive() && (options.password || !options.key.empty())) {
+            throw std::runtime_error("Output exists. Choose another --output path or use --overwrite");
+        }
+        if (!askOverwrite()) return false;
+    }
+    if (!chooseCredentials(options)) return false;
     SecureString password;
     std::optional<FileState> keyState;
-    if (choice == 'p' || choice == 'P') {
-        if (!getPassword(label, password)) return false;
+    if (options.password) {
+        if (!getPassword(label, password, encrypt)) return false;
     } else {
-        keyState = inspectFile("password.key", true);
-        if (!keyState) throw std::runtime_error("Cannot find a regular password.key file");
-        if (expected && std::filesystem::equivalent("password.key", outputFilename)) {
+        std::cout << "Key file: " << utf8(fs::absolute(options.key)) << std::endl;
+        keyState = inspectFile(options.key, true);
+        if (!keyState) throw std::runtime_error("Key file not found: " + utf8(options.key));
+        if (expected && fs::equivalent(options.key, target)) {
             throw std::runtime_error("Destination refers to the active key file");
         }
-        std::string key = readKey();
-        password.assign(key);
-        OPENSSL_cleanse(key.data(), key.size());
+        password.value = readKey(options.key);
     }
 
-    AtomicOutput output(outputFilename, expected);
+    AtomicOutput output(target, expected);
     auto publish = [&]() {
         if (input.peek() != EOF || !input.eof() || input.bad() || inspectFile(filename, true) != initial) {
             throw std::runtime_error("Input changed or could not be read completely");
         }
-        if (keyState && inspectFile("password.key", true) != keyState) {
+        if (keyState && inspectFile(options.key, true) != keyState) {
             throw std::runtime_error("Key file changed during operation");
         }
         output.commit();
     };
     if (encrypt) {
-        aesEncryptFile(input, size, output, password, std::filesystem::path(filename).filename().string());
+        aesEncryptFile(input, size, output, password, utf8(filename.filename()));
         publish();
     } else {
         auto name = aesDecryptFile(input, size, output, password, header);
         publish();
         displayOriginalName(name, header.nameLength);
     }
-    std::cout << "\n[DONE] " << label << " successful! File saved as: " << outputFilename << std::endl;
+    std::cout << "\n[DONE] " << label << " successful! File saved as: " << utf8(target) << std::endl;
     return true;
 }
 
-static void generateKey() {
-    const std::string filename = "password.key";
-    std::string key = generateRandomPassword(64);
-    try {
-        saveKey(key, filename);
-    } catch (...) {
-        OPENSSL_cleanse(key.data(), key.size());
-        throw;
-    }
-    OPENSSL_cleanse(key.data(), key.size());
-    std::cout << "Key saved to " << filename << "\nStore this file securely!\n";
+static void generateKey(const fs::path& filename) {
+    SecureString key;
+    key.value = generateRandomPassword(64);
+    saveKey(key.value, filename);
+    std::cout << "Key saved to " << utf8(fs::absolute(filename)) << "\nStore this file securely!\n";
 }
 
-int main(int argc, char* argv[]) {
-    try {
-        // If file is dropped on executable or provided as argument
-        if (argc > 1) {
-            Operation operation = Operation::Ask;
-            int index = 1;
-            const std::string first = argv[index];
-            if (first == "--decrypt" || first == "--encrypt") {
-                operation = first == "--decrypt" ? Operation::Decrypt : Operation::Encrypt;
-                ++index;
-            }
-            if (index < argc && std::string(argv[index]) == "--") ++index;
-            else if (index < argc && std::string(argv[index]).starts_with("--")) {
-                throw std::runtime_error("Unexpected option: " + std::string(argv[index]));
-            }
-            if (argc - index != 1) {
-                throw std::runtime_error("Usage: HardEncDec [--encrypt|--decrypt] [--] FILE");
-            }
-            const bool done = processFile(argv[index], operation);
-            pauseForKey();
-            return done ? 0 : 2;
+static int run(const std::vector<std::string>& args) {
+    if (args.size() == 1 && args[0] == "--help") {
+        usage();
+        return 0;
+    }
+    if (!args.empty()) {
+        const auto options = parseOptions(args);
+        if (options.generate) {
+            generateKey(options.output.empty() ? fs::path("password.key") : options.output);
+            return 0;
         }
+        const bool done = processFile(options);
+        if (!done) std::cerr << "Cancelled.\n";
+        if (done && options.operation == Operation::Ask) pauseForKey();
+        return done ? 0 : 2;
+    }
 
-        int status = 0;
-        while (!inputClosed()) {
-            const auto option = showMenu();
-            if (option == 0) break;
-            try {
-                if (option == 1) {
-                    showHeader();
-                    generateKey();
-                } else if (!processFile(getInput("Enter file path: "))) {
+    int status = 0;
+    while (!inputClosed()) {
+        const auto option = showMenu();
+        if (option == 0) break;
+        try {
+            if (option == 1) {
+                const auto name = getInput("New key path [Enter for password.key]: ");
+                if (inputClosed()) return 2;
+                generateKey(name.empty() ? fs::path("password.key") : nativePath(name));
+            } else {
+                Options options;
+                options.input = nativePath(getInput("Enter file path: "));
+                if (options.input.empty() || !processFile(options)) {
                     status = 2;
                     continue;
                 }
-            } catch (const std::exception& ex) {
-                std::cerr << "Error: " << ex.what() << std::endl;
-                status = 1;
             }
-            pauseForKey();
+        } catch (const std::exception& ex) {
+            std::cerr << "Error: " << ex.what() << std::endl;
+            status = 1;
         }
-        return status;
+        pauseForKey();
+    }
+    return status;
+}
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+struct ConsoleOutput {
+    UINT codePage = GetConsoleOutputCP();
+    HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode{};
+    bool console = GetConsoleMode(handle, &mode) != 0;
+    ConsoleOutput() {
+        if (console) {
+            SetConsoleOutputCP(CP_UTF8);
+            SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+    }
+    ~ConsoleOutput() {
+        if (console) {
+            SetConsoleMode(handle, mode);
+            SetConsoleOutputCP(codePage);
+        }
+    }
+};
+int wmain(int argc, wchar_t* argv[]) {
+    ConsoleOutput console;
+#else
+int main(int argc, char* argv[]) {
+#endif
+    try {
+        std::vector<std::string> args;
+        for (int i = 1; i < argc; ++i) args.push_back(utf8(fs::path(argv[i])));
+        return run(args);
     } catch (const std::exception& ex) {
         std::cerr << "Error: " << ex.what() << std::endl;
-        pauseForKey();
+        if (argc == 2 && argv[1][0] != '-') pauseForKey();
         return 1;
     }
 }

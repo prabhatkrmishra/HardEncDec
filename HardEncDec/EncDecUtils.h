@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <iosfwd>
+#include <filesystem>
 #include <string>
 
 // Encryption constants
@@ -18,15 +19,18 @@ constexpr uint8_t FILE_VERSION = 4;
 
 std::string generateRandomPassword(size_t length = 64);
 
-void saveKey(const std::string& key, const std::string& filename = "password.key");
-std::string readKey(const std::string& filename = "password.key");
+std::string utf8(const std::filesystem::path& path);
+std::filesystem::path nativePath(const std::string& text);
+
+void saveKey(const std::string& key, const std::filesystem::path& filename);
+std::string readKey(const std::filesystem::path& filename);
 
 bool askOverwrite();
 bool isInteractive();
 enum class Operation { Ask, Encrypt, Decrypt, Cancel };
 Operation chooseOperation(bool looksEncrypted);
 
-std::string getOutputFilename(const std::string& inputFilename, Operation operation);
+std::filesystem::path getOutputFilename(const std::filesystem::path& inputFilename, Operation operation);
 std::string getInput(const std::string& prompt);
 bool readInputLine(std::string& out, const std::string& prompt, bool masked);
 int readImmediateKey();

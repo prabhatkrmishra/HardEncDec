@@ -1,10 +1,9 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
-#include <random>
 #ifdef _WIN32
-#include <conio.h>
-#include <io.h>
+#define NOMINMAX
+#include <windows.h>
 #else
 #include <termios.h>
 #include <unistd.h>
@@ -19,6 +18,17 @@
 
 #include "EncDecUtils.h"
 #include "AtomicOutput.h"
+
+namespace fs = std::filesystem;
+
+std::string utf8(const fs::path& path) {
+    const auto bytes = path.u8string();
+    return std::string(bytes.begin(), bytes.end());
+}
+
+fs::path nativePath(const std::string& text) {
+    return fs::path(std::u8string(text.begin(), text.end()));
+}
 
 std::string generateRandomPassword(size_t length) {
     static const std::string allowedChars =
@@ -54,21 +64,21 @@ std::string generateRandomPassword(size_t length) {
     return password;
 }
 
-void saveKey(const std::string& key, const std::string& filename) {
-    if (inspectFile(filename)) throw std::runtime_error("Key already exists: " + filename);
+void saveKey(const std::string& key, const fs::path& filename) {
+    if (inspectFile(filename)) throw std::runtime_error("Key already exists: " + utf8(filename));
     AtomicOutput out(filename, std::nullopt);
     out.write(key.data(), key.size());
     out.commit();
 }
 
-std::string readKey(const std::string& filename) {
+std::string readKey(const fs::path& filename) {
     std::ifstream in(filename, std::ios::binary);
     if (!in) {
-        throw std::runtime_error("Cannot open file for reading: " + filename);
+        throw std::runtime_error("Cannot open file for reading: " + utf8(filename));
     }
 
     std::string key;
-    if (!std::getline(in, key) || in.bad()) throw std::runtime_error("Could not read key file: " + filename);
+    if (!std::getline(in, key) || in.bad()) throw std::runtime_error("Could not read key file: " + utf8(filename));
     in.close();
 
     // A key file written on Windows keeps its CR, which would become part of the
@@ -78,7 +88,7 @@ std::string readKey(const std::string& filename) {
     }
 
     if (key.empty()) {
-        throw std::runtime_error("Key file is empty: " + filename);
+        throw std::runtime_error("Key file is empty: " + utf8(filename));
     }
 
     return key;
@@ -104,127 +114,159 @@ Operation chooseOperation(bool looksEncrypted) {
     }
 }
 
-// Returns the next keystroke, or -1 for "no character": end of input, or an extended
-// key such as an arrow whose scan code must never become user input.
-static int readKeyChar() {
-#ifdef _WIN32
-    int c = _getch();
-    if (c == (EOF)) {
-        // No console attached: fall back to buffered input so piped usage still works.
-        int c2 = std::cin.get();
-        if (c2 == EOF) return -1;
-        return c2 == '\n' ? '\r' : c2;
-    }
-    if (c == 0 || c == 224) {
-        _getch();
-        return -1;
-    }
-    return c;
-#else
-    struct termios oldTerm, newTerm;
-    if (tcgetattr(STDIN_FILENO, &oldTerm) != 0) {
-        // Not a terminal: there is no echo to suppress, so buffered reads are fine.
-        int c = std::cin.get();
-        if (c == EOF) return -1;
-        if (c == '\n') return '\r';
-        if (c == 0x7F) return 8;
-        return c;
-    }
-    newTerm = oldTerm;
-    newTerm.c_lflag &= ~(ICANON | ECHO);
-    newTerm.c_cc[VMIN] = 1;
-    newTerm.c_cc[VTIME] = 0;
-    if (tcsetattr(STDIN_FILENO, TCSANOW, &newTerm) != 0) return -1;
-
-    unsigned char ch = 0;
-    ssize_t n = read(STDIN_FILENO, &ch, 1);
-    int result = -1;
-    if (n == 1) {
-        if (ch == 0x1B) {
-            newTerm.c_cc[VMIN] = 0;
-            newTerm.c_cc[VTIME] = 1;
-            if (tcsetattr(STDIN_FILENO, TCSANOW, &newTerm) == 0) {
-                char seq[8];
-                ssize_t got = read(STDIN_FILENO, seq, sizeof(seq));
-                (void)got;
-            }
-        }
-        else if (ch == '\n') result = '\r';
-        else if (ch == 0x7F) result = 8;
-        else result = static_cast<unsigned char>(ch);
-    }
-    tcsetattr(STDIN_FILENO, TCSANOW, &oldTerm);
-    return result;
-#endif
-}
-
-static bool g_inputClosed = false;
-
-// True once a read hit end of input, so a menu loop can exit instead of spinning
-// on a stream that will never produce another line.
-bool inputClosed() {
-    return g_inputClosed;
-}
-
-// Every prompt in the program reads through here. Mixing std::getline with raw reads
-// on stdin leaves two buffers on the same descriptor, and the getline buffer swallows
-// input meant for the raw reader.
-bool readInputLine(std::string& out, const std::string& prompt, bool masked) {
-    out.clear();
-    // The prompt has no newline, and the next thing we do is switch the terminal into
-    // raw mode where nothing flushes for us, so it has to go out before we read.
-    std::cout << prompt << std::flush;
-    while (true) {
-        int ch = readKeyChar();
-        if (ch < 0) {
-            std::cout << std::endl;
-            g_inputClosed = true;
-            return false;
-        }
-        if (ch == '\r') {
-            std::cout << std::endl;
-            g_inputClosed = false;
-            return true;
-        }
-        // Echo has to be flushed per character. The terminal's own echo is off in
-        // raw mode, so without this nothing appears until the newline flushes the
-        // buffer, which makes a pasted path look like it was never typed.
-        if (ch == 8) {
-            if (!out.empty()) {
-                out.pop_back();
-                if (masked) {
-                    std::cout << "\b \b" << std::flush;
-                }
-            }
-        }
-        else if (ch >= 32 && ch < 127) {
-            out.push_back(static_cast<char>(ch));
-            std::cout << (masked ? '*' : static_cast<char>(ch)) << std::flush;
-        }
-    }
-}
-
-// One keypress, no Enter. Used by the menu so choosing an option acts immediately.
-int readImmediateKey() {
-    return readKeyChar();
-}
-
-std::string getInput(const std::string& prompt) {
-    std::string input;
-    readInputLine(input, prompt, false);
-    return input;
-}
-
 bool isInteractive() {
 #ifdef _WIN32
-    return _isatty(_fileno(stdin)) != 0;
+    DWORD mode;
+    return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
 #else
     return isatty(STDIN_FILENO) != 0;
 #endif
 }
 
-bool askOverwrite() {
+// Keep echo disabled for the entire prompt, including pasted passwords.
+class ConsoleInput {
+public:
+    ConsoleInput() {
+        if (!interactive) return;
+#ifdef _WIN32
+        if (!GetConsoleMode(handle, &saved) ||
+            !SetConsoleMode(handle, saved & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))) {
+            throw std::runtime_error("Cannot configure console input");
+        }
+#else
+        if (tcgetattr(STDIN_FILENO, &saved)) throw std::runtime_error("Cannot read terminal settings");
+        auto mode = saved;
+        mode.c_lflag &= ~(ICANON | ECHO | ISIG);
+        mode.c_cc[VMIN] = 1;
+        mode.c_cc[VTIME] = 0;
+        if (tcsetattr(STDIN_FILENO, TCSANOW, &mode)) throw std::runtime_error("Cannot configure terminal");
+#endif
+    }
 
+    ~ConsoleInput() {
+        if (!interactive) return;
+#ifdef _WIN32
+        SetConsoleMode(handle, saved);
+#else
+        tcsetattr(STDIN_FILENO, TCSANOW, &saved);
+#endif
+    }
+
+    int next() {
+        if (!interactive) {
+            int ch = std::cin.get();
+            if (ch == '\r' && std::cin.peek() == '\n') std::cin.get();
+            return ch;
+        }
+#ifdef _WIN32
+        if (pos == count) {
+            wchar_t units[2];
+            DWORD n;
+            if (!ReadConsoleW(handle, units, 1, &n, nullptr) || !n) return EOF;
+            if (units[0] >= 0xd800 && units[0] <= 0xdbff) {
+                if (!ReadConsoleW(handle, units + 1, 1, &n, nullptr) || !n) return EOF;
+                n = 2;
+            }
+            count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, units, n, bytes, sizeof(bytes), nullptr, nullptr);
+            if (!count) throw std::runtime_error("Invalid Unicode input");
+            pos = 0;
+        }
+        return static_cast<unsigned char>(bytes[pos++]);
+#else
+        unsigned char ch;
+        return ::read(STDIN_FILENO, &ch, 1) == 1 ? ch : EOF;
+#endif
+    }
+
+private:
+    bool interactive = isInteractive();
+#ifdef _WIN32
+    HANDLE handle = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD saved{};
+    char bytes[4]{};
+    int pos = 0, count = 0;
+#else
+    termios saved{};
+#endif
+};
+
+static bool g_inputClosed = false;
+
+bool inputClosed() {
+    return g_inputClosed;
+}
+
+int readImmediateKey() {
+    ConsoleInput input;
+    int ch = input.next();
+    if (ch == EOF || ch == 3 || ch == 4) {
+        g_inputClosed = true;
+        return -1;
+    }
+    return ch == '\n' ? '\r' : ch;
+}
+
+bool readInputLine(std::string& out, const std::string& prompt, bool masked) {
+    out.clear();
+    ConsoleInput input;
+    std::cout << prompt << std::flush;
+    const bool echo = isInteractive();
+    for (;;) {
+        int ch = input.next();
+        if (ch == EOF || ch == 3 || ch == 4) {
+            g_inputClosed = true;
+            std::cout << std::endl;
+            return false;
+        }
+        if (ch == '\r' || ch == '\n') {
+            std::cout << std::endl;
+            return true;
+        }
+        if (ch == 8 || ch == 127) {
+            if (!out.empty()) {
+                auto start = out.size() - 1;
+                while (start && (out[start] & 0xc0) == 0x80) --start;
+                OPENSSL_cleanse(out.data() + start, out.size() - start);
+                out.resize(start);
+                if (echo && masked) std::cout << "\b \b" << std::flush;
+                if (echo && !masked) std::cout << "\r\033[2K" << prompt << out << std::flush;
+            }
+            continue;
+        }
+
+        // Accept one complete UTF-8 scalar at a time. Reject invalid sequences
+        // rather than silently changing a path or the password bytes.
+        if (ch < 32 || (ch >= 128 && ch < 194) || ch > 244) {
+            g_inputClosed = true;
+            throw std::runtime_error("Unsupported control character or invalid UTF-8 input");
+        }
+        const int length = ch < 128 ? 1 : ch < 224 ? 2 : ch < 240 ? 3 : 4;
+        const auto start = out.size();
+        out.push_back(static_cast<char>(ch));
+        for (int i = 1; i < length; ++i) {
+            int c = input.next();
+            if (c < 128 || c > 191 || (i == 1 && ((ch == 224 && c < 160) ||
+                (ch == 237 && c >= 160) || (ch == 240 && c < 144) || (ch == 244 && c >= 144)))) {
+                g_inputClosed = true;
+                throw std::runtime_error("Invalid UTF-8 input");
+            }
+            out.push_back(static_cast<char>(c));
+        }
+        if (echo) {
+            if (masked) std::cout << '*';
+            else std::cout.write(out.data() + start, length);
+            std::cout.flush();
+        }
+    }
+}
+
+std::string getInput(const std::string& prompt) {
+    std::string input;
+    if (!readInputLine(input, prompt, false)) return {};
+    return input;
+}
+
+bool askOverwrite() {
     // One keypress, matching the menu. Only free text needs Enter.
     while (true) {
         std::cout << "=> Output file exists. Overwrite? (y/n): " << std::flush;
@@ -239,60 +281,27 @@ bool askOverwrite() {
     }
 }
 
-std::string getOutputFilename(const std::string& inputFilename, Operation operation) {
-    if (operation == Operation::Encrypt) return inputFilename + ".enc";
+fs::path getOutputFilename(const fs::path& inputFilename, Operation operation) {
+    if (operation == Operation::Encrypt) return fs::path(inputFilename).concat(".enc");
 
     // Strip only a suffix on the basename. A literal ".enc" has no stem to restore.
     std::filesystem::path path(inputFilename);
-    std::string extension = path.extension().string();
+    std::string extension = utf8(path.extension());
     std::transform(extension.begin(), extension.end(), extension.begin(),
         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (extension == ".enc" && path.stem() != "." && path.stem() != "..") {
-        return path.replace_extension().string();
+        return path.replace_extension();
     }
-    return inputFilename + ".decrypted";
+    return fs::path(inputFilename).concat(".decrypted");
 }
 
 void showProgress(std::streamsize current, std::streamsize total, const std::string& operation) {
-    if (total <= 0) return;
-
-    const int barWidth = 50;
-    double ratio = static_cast<double>(current) / static_cast<double>(total);
-    // A file that grew while we were reading it pushes the ratio past 1, which would
-    // put the cursor outside the bar and leave it with nothing to draw.
-    if (ratio < 0.0) ratio = 0.0;
-    if (ratio > 1.0) ratio = 1.0;
-    int pos = static_cast<int>(barWidth * ratio);
-    int percentage = static_cast<int>(ratio * 100);
-
-    std::string bar;
-
-    if (operation == "Encryption") {
-        for (int i = 0; i < barWidth; ++i) {
-            if (i < pos) bar += "#";
-            else if (i == pos) bar += "|>";
-            else bar += "-";
-        }
-    }
-    else if (operation == "Decryption") {
-        for (int i = 0; i < barWidth; ++i) {
-            if (i < pos) bar += "-";
-            else if (i == pos) bar += "|>";
-            else bar += "#";
-        }
-    }
-    else {
-        for (int i = 0; i < barWidth; ++i) {
-            if (i < pos) bar += "=";
-            else if (i == pos) bar += ">";
-            else bar += " ";
-        }
-    }
-
-    std::cout << "\r[" << operation << "] [" << bar << "] "
-        << std::setw(3) << percentage << "% "
-        << "(" << current << "/" << total << " bytes)";
-    std::cout.flush();
-
-    if (current >= total) std::cout << std::endl;
+    const bool interactive = isInteractive();
+    if (!interactive && current != total) return;
+    const double fraction = total ? static_cast<double>(current) / total : 1.0;
+    const int filled = static_cast<int>(fraction * 30);
+    std::cout << (interactive ? "\r[" : "[") << operation << "] [" << std::string(filled, '#') << std::string(30 - filled, '-')
+              << "] " << std::setw(3) << static_cast<int>(fraction * 100) << "% ("
+              << current << "/" << total << " bytes)" << std::flush;
+    if (current == total) std::cout << std::endl;
 }
