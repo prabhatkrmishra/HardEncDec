@@ -1,84 +1,31 @@
-#include <iostream>
-#include <fstream>
-#include <vector>
-#include <string>
-#include <openssl/evp.h>
-#include <openssl/rand.h>
-#include <openssl/err.h>
-#include <memory>
-#include <stdexcept>
-#include <cstdint>
-#include <cstdio>
-#include <climits>
-#include <clocale>
-#include <filesystem>
-
-#include "EncDecUtils.h"
-#include "FileFormat.h"
+#include "Crypto.h"
 #include "AtomicOutput.h"
+#include "Version.h"
+#include <csignal>
+#include <clocale>
+#include <iostream>
 #include <algorithm>
 
 namespace fs = std::filesystem;
 
-// Zeroes itself on destruction, so the derived key and plaintext chunks do not
-// survive in freed heap when an error aborts the operation part way through.
-class SecretBuffer {
-public:
-    SecretBuffer() = default;
-    explicit SecretBuffer(size_t n) : data_(n) {}
+static volatile std::sig_atomic_t interrupted = 0;
+static void interrupt(int) { interrupted = 1; }
 
-    ~SecretBuffer() {
-        if (!data_.empty()) {
-            OPENSSL_cleanse(data_.data(), data_.size());
-        }
-    }
-
-    unsigned char* data() { return data_.data(); }
-    const unsigned char* data() const { return data_.data(); }
-    size_t size() const { return data_.size(); }
-
-    SecretBuffer(const SecretBuffer&) = delete;
-    SecretBuffer& operator=(const SecretBuffer&) = delete;
-
-    SecretBuffer(SecretBuffer&& other) noexcept : data_(std::move(other.data_)) {}
-
-private:
-    std::vector<unsigned char> data_;
-};
-
-class SecureString {
-public:
-    std::string value;
-    SecureString() = default;
-    SecureString(const SecureString&) = delete;
-    SecureString& operator=(const SecureString&) = delete;
-    ~SecureString() { clear(); }
-
-    void clear() {
-        OPENSSL_cleanse(value.data(), value.size());
-        value.clear();
-    }
-};
-
-static void handleOpenSSLError(const std::string& operation) {
-    char errorBuf[256];
-    ERR_error_string_n(ERR_get_error(), errorBuf, sizeof(errorBuf));
-    throw std::runtime_error(operation + " failed: " + std::string(errorBuf));
+void checkCancelled() {
+    if (interrupted) throw Cancelled{};
 }
 
-static SecretBuffer deriveKey(const SecureString& password, const format::Header& header) {
-    if (password.value.size() > INT_MAX) throw std::runtime_error("Password exceeds OpenSSL length limit");
-    std::cout << "Deriving key..." << std::endl;
-    SecretBuffer key(AES_KEYLEN);
-
-    if (!PKCS5_PBKDF2_HMAC(password.value.c_str(), static_cast<int>(password.value.size()),
-        header.salt(), SALT_SIZE,
-        header.legacy() ? 100000000 : PBKDF2_ITERATIONS, EVP_sha256(),
-        static_cast<int>(key.size()), key.data())) {
-        handleOpenSSLError("Key derivation");
+class InterruptGuard {
+    using Handler = void (*)(int);
+    Handler previous;
+public:
+    InterruptGuard() {
+        interrupted = 0;
+        previous = std::signal(SIGINT, interrupt);
+        if (previous == SIG_ERR) throw std::runtime_error("Cannot install interrupt handler");
     }
-    return key;
-}
+    ~InterruptGuard() { std::signal(SIGINT, previous); interrupted = 0; }
+};
 
 static bool getPassword(const std::string& operation, SecureString& password, bool confirm) {
     for (;;) {
@@ -98,131 +45,9 @@ static bool getPassword(const std::string& operation, SecureString& password, bo
     }
 }
 
-static std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>
-createCipherContext(const format::Header& header, const SecureString& password, int encrypt) {
-    std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>
-        ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-
-    if (!ctx) {
-        throw std::runtime_error("[ERROR] Failed to create cipher context");
-    }
-
-    SecretBuffer key = deriveKey(password, header);
-    if (!EVP_CipherInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, key.data(), header.iv(), encrypt)) {
-        handleOpenSSLError("Cipher initialization");
-    }
-
-    int len;
-    if (!header.legacy() && !EVP_CipherUpdate(ctx.get(), nullptr, &len,
-        header.bytes.data(), static_cast<int>(header.bytes.size()))) {
-        handleOpenSSLError("Header authentication");
-    }
-    return ctx;
-}
-
-static void transformData(std::ifstream& input, std::streamsize size, AtomicOutput& output,
-    EVP_CIPHER_CTX* ctx, const std::string& operation) {
-    SecretBuffer buffer(BUFFER_SIZE);
-    SecretBuffer result(BUFFER_SIZE + EVP_MAX_BLOCK_LENGTH);
-    std::streamsize total = 0;
-    if (!size) showProgress(0, 0, operation);
-    while (total < size) {
-        const auto count = std::min<std::streamsize>(size - total, BUFFER_SIZE);
-        format::readExact(input, buffer.data(), count);
-        int len;
-        if (!EVP_CipherUpdate(ctx, result.data(), &len, buffer.data(), static_cast<int>(count))) {
-            handleOpenSSLError(operation);
-        }
-        output.write(result.data(), len);
-        total += count;
-        showProgress(total, size, operation);
-    }
-}
-
-static void aesEncryptFile(std::ifstream& inputFile, std::streamsize fileSize,
-    AtomicOutput& output, const SecureString& password, const std::string& basename) {
-    const auto header = format::create(basename.size());
-    output.write(header.bytes.data(), header.bytes.size());
-    auto ctx = createCipherContext(header, password, 1);
-
-    SecretBuffer encryptedBuffer(basename.size() + EVP_MAX_BLOCK_LENGTH);
-    int len;
-    // The basename shares the encrypted payload and tag with the file data.
-    if (!EVP_CipherUpdate(ctx.get(), encryptedBuffer.data(), &len,
-        reinterpret_cast<const unsigned char*>(basename.data()), static_cast<int>(basename.size()))) {
-        handleOpenSSLError("Filename encryption");
-    }
-    output.write(encryptedBuffer.data(), len);
-
-    transformData(inputFile, fileSize, output, ctx.get(), "Encryption");
-
-    // Finalize encryption
-    if (!EVP_CipherFinal_ex(ctx.get(), encryptedBuffer.data(), &len)) {
-        throw std::runtime_error("[ERROR] Encryption finalization failed");
-    }
-    output.write(encryptedBuffer.data(), len);
-
-    // Get and write authentication tag
-    unsigned char tag[TAG_SIZE];
-    if (!EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, TAG_SIZE, tag)) {
-        throw std::runtime_error("[ERROR] Failed to get authentication tag");
-    }
-    output.write(tag, TAG_SIZE);
-}
-
-static SecretBuffer aesDecryptFile(std::ifstream& inputFile, std::streamsize fileSize,
-    AtomicOutput& output, const SecureString& password, const format::Header& header) {
-    const auto payloadSize = fileSize - static_cast<std::streamsize>(
-        header.bytes.size() + header.nameLength + TAG_SIZE);
-    auto ctx = createCipherContext(header, password, 0);
-
-    SecretBuffer buffer(header.nameLength);
-    int len;
-    SecretBuffer name(header.nameLength + EVP_MAX_BLOCK_LENGTH);
-    if (header.nameLength) {
-        format::readExact(inputFile, buffer.data(), header.nameLength);
-        if (!EVP_CipherUpdate(ctx.get(), name.data(), &len, buffer.data(),
-            static_cast<int>(header.nameLength)) || len != static_cast<int>(header.nameLength)) {
-            throw std::runtime_error("Failed to decrypt filename");
-        }
-    }
-
-    transformData(inputFile, payloadSize, output, ctx.get(), "Decryption");
-
-    unsigned char tag[TAG_SIZE];
-    format::readExact(inputFile, tag, TAG_SIZE);
-
-    // Set tag for verification
-    if (!EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, TAG_SIZE, tag)) {
-        throw std::runtime_error("[ERROR] Failed to set authentication tag");
-    }
-
-    std::cout << "Verifying authentication tag..." << std::endl;
-    SecretBuffer decryptedBuffer(EVP_MAX_BLOCK_LENGTH);
-    int finalLen;
-    if (!EVP_CipherFinal_ex(ctx.get(), decryptedBuffer.data(), &finalLen)) {
-        throw std::runtime_error("[ERROR] Decryption failed. Wrong password or tampered file.");
-    }
-
-    output.write(decryptedBuffer.data(), finalLen);
-    return name;
-}
-
-static void displayOriginalName(const SecretBuffer& name, size_t size) {
-    // Display only after authentication. Never use the stored name as a path.
-    if (size) {
-        SecureString text;
-        text.value.assign(reinterpret_cast<const char*>(name.data()), size);
-        for (auto& c : text.value) {
-            if (static_cast<unsigned char>(c) < 32 || c == 127) c = '?';
-        }
-        std::cout << "\nOriginal filename: " << text.value;
-    }
-}
-
 static void showHeader() {
     if (isInteractive()) std::cout << "\033[2J\033[H" << std::flush;
-    std::cout << "HardEncDec 4 | AES-256-GCM file encryption" << std::endl;
+    std::cout << "HardEncDec " << APP_VERSION << " | AES-256-GCM file encryption" << std::endl;
     std::cout << "===========================================" << std::endl;
     std::cout << std::endl;
 }
@@ -230,7 +55,7 @@ static void showHeader() {
 static unsigned int showMenu() {
     showHeader();
     std::cout << "1. Generate password key" << std::endl;
-    std::cout << "2. Encrypt/Decrypt a file" << std::endl;
+    std::cout << "2. Encrypt, decrypt, verify or inspect a file" << std::endl;
     std::cout << "0. Exit" << std::endl;
     std::cout << std::endl;
     std::cout << "Choose option (0-2): " << std::flush;
@@ -254,11 +79,11 @@ struct Options {
 };
 
 static void usage() {
-    std::cout << "HardEncDec 4\n"
-        "  HardEncDec [--encrypt|--decrypt] [--output PATH] [--key-file PATH|--password]\n"
+    std::cout << "HardEncDec " << APP_VERSION << "\n"
+        "  HardEncDec [--encrypt|--decrypt|--verify|--info] [--output PATH] [--key-file PATH|--password]\n"
         "             [--overwrite] [--] FILE\n"
         "  HardEncDec --generate-key [--output PATH]\n"
-        "  HardEncDec --help\n"
+        "  HardEncDec --version | --help\n"
         "With no arguments, open the menu. Passwords are read from standard input.\n";
 }
 
@@ -272,9 +97,12 @@ static Options parseOptions(const std::vector<std::string>& args) {
             options.input = nativePath(arg);
         } else if (arg == "--") {
             literal = true;
-        } else if (arg == "--encrypt" || arg == "--decrypt") {
+        } else if (arg == "--encrypt" || arg == "--decrypt" || arg == "--verify" || arg == "--info") {
             if (options.operation != Operation::Ask) throw std::runtime_error("Choose one operation");
-            options.operation = arg == "--encrypt" ? Operation::Encrypt : Operation::Decrypt;
+            if (arg == "--encrypt") options.operation = Operation::Encrypt;
+            if (arg == "--decrypt") options.operation = Operation::Decrypt;
+            if (arg == "--verify") options.operation = Operation::Verify;
+            if (arg == "--info") options.operation = Operation::Info;
         } else if (arg == "--output" || arg == "--key-file") {
             auto& path = arg == "--output" ? options.output : options.key;
             if (!path.empty() || ++i >= args.size() || args[i].empty() || args[i].starts_with("--")) {
@@ -297,6 +125,13 @@ static Options parseOptions(const std::vector<std::string>& args) {
         }
         if (options.input.empty()) throw std::runtime_error("Missing input file. See --help");
         if (options.password && !options.key.empty()) throw std::runtime_error("Choose one password source");
+    }
+    if ((options.operation == Operation::Info || options.operation == Operation::Verify)
+        && (!options.output.empty() || options.overwrite)) {
+        throw std::runtime_error("Inspection and verification do not write output");
+    }
+    if (options.operation == Operation::Info && (options.password || !options.key.empty())) {
+        throw std::runtime_error("Inspection does not use a password");
     }
     return options;
 }
@@ -325,6 +160,31 @@ static void pauseForKey() {
     readImmediateKey();
 }
 
+static fs::path parentOf(const fs::path& target) {
+    return target.has_parent_path() ? target.parent_path() : fs::path(".");
+}
+
+static void requireSpace(const fs::path& target, uintmax_t needed) {
+    const auto directory = parentOf(target);
+    if (!fs::is_directory(directory)) throw std::runtime_error("Missing output directory: " + utf8(directory));
+    const auto available = fs::space(directory).available;
+    if (available < needed) {
+        throw std::runtime_error("Not enough disk space. Need " + std::to_string(needed)
+            + " bytes, available " + std::to_string(available));
+    }
+}
+
+static void warnScratchFiles(const fs::path& directory) {
+    std::error_code ec;
+    for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() == ".hedtmp") {
+            std::cerr << "Warning: " << utf8(directory)
+                      << " contains temporary files. They may be active or contain private data.\n";
+            break;
+        }
+    }
+}
+
 static bool processFile(Options options) {
     const auto& filename = options.input;
     const auto initial = inspectFile(filename, true);
@@ -335,87 +195,139 @@ static bool processFile(Options options) {
     if (size < 0 || !input.seekg(0)) throw std::runtime_error("Cannot seek input: " + utf8(filename));
     if (initial->size != static_cast<uintmax_t>(size)) throw std::runtime_error("Input size changed");
     const bool encryptedHint = format::looksEncrypted(input, size);
-
     std::cout << "Input: " << utf8(filename) << std::endl;
     auto operation = options.operation;
     if (operation == Operation::Ask) operation = chooseOperation(encryptedHint);
     if (operation == Operation::Cancel) return false;
-
-    format::Header header;
-    if (operation == Operation::Decrypt) {
-        header = format::read(input, size);
-    } else if (encryptedHint) {
-        std::cerr << "Warning: this file may already be encrypted.\n";
-    }
-
     const bool encrypt = operation == Operation::Encrypt;
-    const std::string label = encrypt ? "Encryption" : "Decryption";
-    std::cout << label << " (v" << (encrypt || !header.legacy() ? 4 : 3) << ")\n";
-    if (options.output.empty()) {
-        options.output = getOutputFilename(filename, operation);
-        if (isInteractive() && options.operation == Operation::Ask) {
-            auto path = getInput("Output path [Enter for " + utf8(options.output) + "]: ");
-            if (inputClosed()) return false;
-            if (!path.empty()) options.output = nativePath(path);
-        }
+    const bool verify = operation == Operation::Verify;
+    const bool readOnly = verify || operation == Operation::Info;
+    if (readOnly && (!options.output.empty() || options.overwrite)) {
+        throw std::runtime_error("Inspection and verification do not write output");
     }
+    SecureString name;
+    if (encrypt) {
+        if (encryptedHint) std::cerr << "Warning: this file may already be encrypted.\n";
+        name.value = utf8(filename.filename());
+    }
+    auto header = encrypt ? format::create(name.value.size()) : format::read(input, size);
+    const auto overhead = static_cast<std::streamsize>(header.bytes.size() + header.nameLength + TAG_SIZE);
+    const auto payloadSize = encrypt ? size : size - overhead;
+    const int version = header.legacy() ? 3 : FILE_VERSION;
+    if (operation == Operation::Info) {
+        std::cout << "Unverified header | HardEncDec v" << version << "\n"
+                  << "AES-256-GCM | PBKDF2-HMAC-SHA256 | " << PBKDF2_ITERATIONS << " iterations\n"
+                  << "File size: " << size << " bytes\nPayload: " << payloadSize
+                  << " bytes\nEncrypted filename: " << header.nameLength << " bytes\n"
+                  << "Use --verify to authenticate the file.\n";
+        return true;
+    }
+    const std::string label = encrypt ? "Encryption" : verify ? "Verification" : "Decryption";
+    std::cout << label << " (v" << version << ")\n";
     const auto& target = options.output;
-    std::cout << "Output: " << utf8(target) << std::endl;
-    const auto expected = inspectFile(target);
-    if (expected && fs::equivalent(filename, target)) {
-        throw std::runtime_error("Destination refers to the input file");
-    }
-    if (expected && !options.overwrite) {
-        if (!isInteractive() && (options.password || !options.key.empty())) {
-            throw std::runtime_error("Output exists. Choose another --output path or use --overwrite");
+    std::optional<FileState> expected, keyState;
+    const uintmax_t needed = static_cast<uintmax_t>(payloadSize) + (encrypt ? overhead : 0);
+    if (!verify) {
+        if (target.empty()) {
+            options.output = getOutputFilename(filename, operation);
+            if (isInteractive() && options.operation == Operation::Ask) {
+                auto path = getInput("Output path [Enter for " + utf8(target) + "]: ");
+                if (inputClosed()) return false;
+                if (!path.empty()) options.output = nativePath(path);
+            }
         }
-        if (!askOverwrite()) return false;
+        std::cout << "Output: " << utf8(target) << std::endl;
+        expected = inspectFile(target);
+        if (expected && fs::equivalent(filename, target)) {
+            throw std::runtime_error("Destination refers to the input file");
+        }
+        if (expected && !options.overwrite) {
+            if (!isInteractive() && (options.password || !options.key.empty())) {
+                throw std::runtime_error("Output exists. Choose another --output path or use --overwrite");
+            }
+            if (!askOverwrite()) return false;
+        }
+        requireSpace(target, needed);
+        warnScratchFiles(parentOf(target));
     }
+
     if (!chooseCredentials(options)) return false;
     SecureString password;
-    std::optional<FileState> keyState;
     if (options.password) {
         if (!getPassword(label, password, encrypt)) return false;
     } else {
         std::cout << "Key file: " << utf8(fs::absolute(options.key)) << std::endl;
         keyState = inspectFile(options.key, true);
         if (!keyState) throw std::runtime_error("Key file not found: " + utf8(options.key));
+        if (encrypt && fs::equivalent(options.key, filename)) {
+            throw std::runtime_error("Cannot encrypt the active key file");
+        }
         if (expected && fs::equivalent(options.key, target)) {
             throw std::runtime_error("Destination refers to the active key file");
         }
-        password.value = readKey(options.key);
+        readKey(options.key, password.value);
     }
 
-    AtomicOutput output(target, expected);
-    auto publish = [&]() {
-        if (input.peek() != EOF || !input.eof() || input.bad() || inspectFile(filename, true) != initial) {
-            throw std::runtime_error("Input changed or could not be read completely");
-        }
+    auto checkFiles = [&]() {
+        checkCancelled();
+        if (inspectFile(filename, true) != initial) throw std::runtime_error("Input changed during operation");
         if (keyState && inspectFile(options.key, true) != keyState) {
             throw std::runtime_error("Key file changed during operation");
         }
-        output.commit();
+        if (!verify && inspectFile(target) != expected) {
+            throw std::runtime_error("Destination changed during operation");
+        }
     };
-    if (encrypt) {
-        aesEncryptFile(input, size, output, password, utf8(filename.filename()));
-        publish();
-    } else {
-        auto name = aesDecryptFile(input, size, output, password, header);
-        publish();
-        displayOriginalName(name, header.nameLength);
+    InterruptGuard guard;
+    checkFiles();
+    Cipher cipher(header, password, encrypt);
+    password.clear();
+    checkFiles();
+    std::optional<AtomicOutput> output;
+    if (!verify) {
+        requireSpace(target, needed);
+        output.emplace(target, expected);
     }
-    std::cout << "\n[DONE] " << label << " successful! File saved as: " << utf8(target) << std::endl;
+    cipher.process(input, payloadSize, output ? &*output : nullptr, name, label);
+    if (input.peek() != EOF || !input.eof() || input.bad()) {
+        throw std::runtime_error("Input changed or could not be read completely");
+    }
+    checkFiles();
+    if (output) output->commit();
+    if (!encrypt && !name.value.empty()) {
+        for (auto& c : name.value) if (static_cast<unsigned char>(c) < 32 || c == 127) c = '?';
+        std::cout << "Original filename: " << name.value << '\n';
+    }
+    std::cout << "[DONE] " << label << " successful!";
+    if (output) std::cout << " File saved as: " << utf8(target);
+    std::cout << std::endl;
     return true;
 }
 
 static void generateKey(const fs::path& filename) {
     SecureString key;
-    key.value = generateRandomPassword(64);
+    generateRandomPassword(key.value, 64);
     saveKey(key.value, filename);
     std::cout << "Key saved to " << utf8(fs::absolute(filename)) << "\nStore this file securely!\n";
 }
 
+static int guarded(auto task) {
+    try {
+        return task();
+    } catch (const Cancelled&) {
+        std::cerr << "Cancelled.\n";
+        return 2;
+    } catch (const std::exception& ex) {
+        std::cerr << "Error: " << ex.what() << std::endl;
+        return 1;
+    }
+}
+
 static int run(const std::vector<std::string>& args) {
+    if (args.size() == 1 && args[0] == "--version") {
+        std::cout << "HardEncDec " << APP_VERSION << std::endl;
+        return 0;
+    }
     if (args.size() == 1 && args[0] == "--help") {
         usage();
         return 0;
@@ -436,7 +348,7 @@ static int run(const std::vector<std::string>& args) {
     while (!inputClosed()) {
         const auto option = showMenu();
         if (option == 0) break;
-        try {
+        const int result = guarded([&]() {
             if (option == 1) {
                 const auto name = getInput("New key path [Enter for password.key]: ");
                 if (inputClosed()) return 2;
@@ -444,15 +356,12 @@ static int run(const std::vector<std::string>& args) {
             } else {
                 Options options;
                 options.input = nativePath(getInput("Enter file path: "));
-                if (options.input.empty() || !processFile(options)) {
-                    status = 2;
-                    continue;
-                }
+                if (options.input.empty() || !processFile(options)) return 2;
             }
-        } catch (const std::exception& ex) {
-            std::cerr << "Error: " << ex.what() << std::endl;
-            status = 1;
-        }
+            return 0;
+        });
+        if (result) status = result;
+        if (result == 2) continue;
         pauseForKey();
     }
     return status;
@@ -487,13 +396,11 @@ int wmain(int argc, wchar_t* argv[]) {
 int main(int argc, char* argv[]) {
     std::setlocale(LC_CTYPE, ""); // Use the terminal locale for UTF-8 cell widths.
 #endif
-    try {
+    const int result = guarded([&]() {
         std::vector<std::string> args;
         for (int i = 1; i < argc; ++i) args.push_back(utf8(fs::path(argv[i])));
         return run(args);
-    } catch (const std::exception& ex) {
-        std::cerr << "Error: " << ex.what() << std::endl;
-        if (argc == 2 && argv[1][0] != '-') pauseForKey();
-        return 1;
-    }
+    });
+    if (result == 1 && argc == 2 && argv[1][0] != '-') pauseForKey();
+    return result;
 }

@@ -17,17 +17,17 @@ const int TAG_SIZE = 16;
 const size_t BUFFER_SIZE = 512 * 1024; // 512KB
 constexpr uint8_t FILE_VERSION = 4;
 
-std::string generateRandomPassword(size_t length = 64);
+void generateRandomPassword(std::string& password, size_t length);
 
 std::string utf8(const std::filesystem::path& path);
 std::filesystem::path nativePath(const std::string& text);
 
 void saveKey(const std::string& key, const std::filesystem::path& filename);
-std::string readKey(const std::filesystem::path& filename);
+void readKey(const std::filesystem::path& filename, std::string& key);
 
 bool askOverwrite();
 bool isInteractive();
-enum class Operation { Ask, Encrypt, Decrypt, Cancel };
+enum class Operation { Ask, Encrypt, Decrypt, Verify, Info, Cancel };
 Operation chooseOperation(bool looksEncrypted);
 
 std::filesystem::path getOutputFilename(const std::filesystem::path& inputFilename, Operation operation);

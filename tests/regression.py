@@ -75,6 +75,7 @@ class Quick(Case):
         import struct
         import termios
         prefix = 'a' * 25
+        (self.root / 'output').mkdir()
         (self.root / (prefix + 'café')).write_bytes(V3)
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 12, 26, 0, 0))
@@ -120,6 +121,17 @@ class Quick(Case):
                 if proc.poll() is None:
                     proc.kill()
 
+    def test_inspection(self):
+        (self.root / 'file').write_bytes(V3)
+        self.assertIn(b'4.1.0', self.call('--version'))
+        out = self.call('--info', 'file')
+        self.assertIn(b'Unverified header', out)
+        self.assertIn(b'Payload: 15 bytes', out)
+        self.assertNotIn(b'Deriving key', out)
+        self.call('--verify', '--output', 'bad', 'file', status=1)
+        self.assertIn(b'active key', self.call('--encrypt', *KEY, 'test.key', status=1))
+        self.assertFalse((self.root / 'bad').exists())
+
     def test_preflight(self):
         for data in (V3[:44], b'plain' * 20, b'HARDENC\x05' + bytes(60),
                      b'HARDENC\x04' + bytes(60),
@@ -132,6 +144,12 @@ class Quick(Case):
 
 
 class Legacy(Case):
+    def test_verify_only(self):
+        (self.root / 'renamed').write_bytes(V3)
+        result = self.call('--verify', *KEY, 'renamed')
+        self.assertIn(b'Verification successful', result)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['renamed', 'test.key'])
+
     def test_renamed(self):
         (self.root / 'old.bin').write_bytes(V3)
         self.call('--decrypt', *KEY, 'old.bin')
@@ -220,11 +238,12 @@ class Failures(Case):
         def limit_file_size():
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
             resource.setrlimit(resource.RLIMIT_FSIZE, (10, 10))
-        result = subprocess.run([EXE, '--encrypt', *KEY, 'test.key'], cwd=self.root,
-                                capture_output=True, preexec_fn=limit_file_size, timeout=30)
+        (self.root / 'data').write_bytes(b'example')
+        result = subprocess.run([EXE, '--encrypt', *KEY, 'data'], cwd=self.root,
+                                capture_output=True, preexec_fn=limit_file_size, timeout=420)
         self.assertEqual(result.returncode, 1, result)
         self.assertIn(b'Write failed', result.stderr)
-        self.assertFalse((self.root / 'test.key.enc').exists())
+        self.assertFalse((self.root / 'data.enc').exists())
 
 
 class Changes(Case):
@@ -240,11 +259,12 @@ class Changes(Case):
                                       cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       stdin=subprocess.DEVNULL) as proc:
                     try:
-                        deadline = time.monotonic() + 30
-                        while not list(self.root.glob('*.hedtmp')):
-                            self.assertIsNone(proc.poll())
-                            self.assertLess(time.monotonic(), deadline)
-                            time.sleep(.01)
+                        for line in proc.stdout:
+                            if b'Deriving key' in line:
+                                break
+                        else:
+                            self.fail('Derivation did not start')
+                        self.assert_clean()
                         if change == 'shrink':
                             source.write_bytes(b'changed')
                         else:

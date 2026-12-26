@@ -37,3 +37,20 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Show the complete input across terminal rows while keeping passwords masked.
 - [x] Reread the display code, test wrapped edits and fix issues before refreshing the Linux build.
 - [x] Commit the display and regression fixes together.
+
+# HardEncDec 4.1
+
+## 1 — Verification and safe file processing
+- [x] Separate the crypto engine, centralize application version and errors, add verify/info/version, delay scratch creation, check space and file changes, support cancellation and protect secrets.
+- [x] Reread changes, test interrupted operations, invalid inputs and key protection, and fix bugs.
+- [x] Commit the engine and fixes together.
+
+## 2 — CLI editing, progress and recovery
+- [ ] Add quoted paths, Tab, Escape, password visibility and optional limits, authenticated name recovery, elapsed time, rates, ETA and summaries. Benchmark chunk sizes.
+- [ ] Reread changes, exercise the terminal and recovery, and fix bugs.
+- [ ] Commit the CLI and fixes together.
+
+## 3 — Batches, metadata and release checks
+- [ ] Handle multiple files and opt-in folders, resolve conflicts, preserve private permissions and add optional timestamp metadata. Expand large-file tests and documentation.
+- [ ] Reread changes, exercise batch conflicts and compatibility, run regression checks and fix bugs.
+- [ ] Commit the remaining changes and fixes together.

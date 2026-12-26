@@ -118,11 +118,14 @@
     <ClCompile Include="HardEncDec.cpp" />
     <ClCompile Include="EncDecUtils.cpp" />
     <ClCompile Include="AtomicOutput.cpp" />
+    <ClCompile Include="Crypto.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="EncDecUtils.h" />
     <ClInclude Include="FileFormat.h" />
     <ClInclude Include="AtomicOutput.h" />
+    <ClInclude Include="Crypto.h" />
+    <ClInclude Include="Version.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

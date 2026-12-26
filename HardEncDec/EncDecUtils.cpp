@@ -39,7 +39,7 @@ fs::path nativePath(const std::string& text) {
     return fs::path(std::u8string(text.begin(), text.end()));
 }
 
-std::string generateRandomPassword(size_t length) {
+void generateRandomPassword(std::string& password, size_t length) {
     static const std::string allowedChars =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         "abcdefghijklmnopqrstuvwxyz"
@@ -54,13 +54,14 @@ std::string generateRandomPassword(size_t length) {
         throw std::runtime_error("Password character set is invalid");
     }
 
-    std::string password;
+    password.clear();
     password.reserve(length);
 
     while (password.size() < length) {
         unsigned char buf[64];
         size_t want = std::min(sizeof(buf), length - password.size());
         if (RAND_bytes(buf, static_cast<int>(want)) != 1) {
+            OPENSSL_cleanse(buf, sizeof(buf));
             throw std::runtime_error("Random number generation failed");
         }
         for (size_t i = 0; i < want; ++i) {
@@ -69,8 +70,8 @@ std::string generateRandomPassword(size_t length) {
             if (buf[i] >= allowedChars.size()) continue;
             password.push_back(allowedChars[buf[i]]);
         }
+        OPENSSL_cleanse(buf, sizeof(buf));
     }
-    return password;
 }
 
 void saveKey(const std::string& key, const fs::path& filename) {
@@ -80,13 +81,13 @@ void saveKey(const std::string& key, const fs::path& filename) {
     out.commit();
 }
 
-std::string readKey(const fs::path& filename) {
+void readKey(const fs::path& filename, std::string& key) {
     std::ifstream in(filename, std::ios::binary);
     if (!in) {
         throw std::runtime_error("Cannot open file for reading: " + utf8(filename));
     }
 
-    std::string key;
+    key.reserve(256);
     if (!std::getline(in, key) || in.bad()) throw std::runtime_error("Could not read key file: " + utf8(filename));
     in.close();
 
@@ -100,7 +101,6 @@ std::string readKey(const fs::path& filename) {
         throw std::runtime_error("Key file is empty: " + utf8(filename));
     }
 
-    return key;
 }
 
 
@@ -109,7 +109,7 @@ Operation chooseOperation(bool looksEncrypted) {
         std::cout << "This file resembles a HardEncDec encrypted file.\n";
     }
     for (;;) {
-        std::cout << "Encrypt, decrypt or cancel? "
+        std::cout << "Encrypt, decrypt, verify (v), info (i) or cancel? "
                   << (looksEncrypted ? "[e/D/c]: " : "[E/d/c]: ") << std::flush;
         int ch = readImmediateKey();
         std::cout << '\n';
@@ -117,8 +117,10 @@ Operation chooseOperation(bool looksEncrypted) {
         case '\r': return looksEncrypted ? Operation::Decrypt : Operation::Encrypt;
         case 'e': case 'E': return Operation::Encrypt;
         case 'd': case 'D': return Operation::Decrypt;
+        case 'v': case 'V': return Operation::Verify;
+        case 'i': case 'I': return Operation::Info;
         case 'c': case 'C': case -1: return Operation::Cancel;
-        default: std::cout << "Choose e, d, c or press Enter for the default.\n";
+        default: std::cout << "Choose e, d, v, i, c or press Enter for the default.\n";
         }
     }
 }
@@ -444,6 +446,7 @@ int readImmediateKey() {
 
 bool readInputLine(std::string& out, const std::string& prompt, bool masked) {
     out.clear();
+    if (masked) out.reserve(256);
     ConsoleInput input;
     std::optional<LineDisplay> display;
     if (isInteractive()) display.emplace(prompt, masked);

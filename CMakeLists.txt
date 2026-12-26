@@ -1,9 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
-project(HardEncDec VERSION 4.0.0 LANGUAGES CXX)
+file(STRINGS "HardEncDec/Version.h" version_line REGEX "APP_VERSION")
+string(REGEX MATCH "[0-9]+[.][0-9]+[.][0-9]+" app_version "${version_line}")
+project(HardEncDec VERSION ${app_version} LANGUAGES CXX)
 
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_executable(HardEncDec
     HardEncDec/HardEncDec.cpp
+    HardEncDec/Crypto.cpp
     HardEncDec/EncDecUtils.cpp
     HardEncDec/AtomicOutput.cpp)
 target_compile_features(HardEncDec PRIVATE cxx_std_20)

@@ -1,4 +1,5 @@
 #include "AtomicOutput.h"
+#include "Crypto.h"
 #include <openssl/rand.h>
 #include <stdexcept>
 #include <system_error>
@@ -173,6 +174,7 @@ void AtomicOutput::commit() {
     if (!ownsScratch()) throw std::runtime_error("Temporary file changed during operation");
     if (::close(std::exchange(fd_, -1)) != 0) throw ioError("Close failed");
 #endif
+    checkCancelled();
     if (expected_ && inspectFile(target_) != expected_) {
         throw std::runtime_error("Destination changed after approval. Check the file and try again");
     }

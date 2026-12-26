@@ -1,0 +1,130 @@
+#include "Crypto.h"
+#include "AtomicOutput.h"
+#include <algorithm>
+#include <climits>
+#include <iostream>
+#include <openssl/err.h>
+
+// Zeroes itself on destruction, so the derived key and plaintext chunks do not
+// survive in freed heap when an error aborts the operation part way through.
+class SecretBuffer {
+public:
+    SecretBuffer() = default;
+    explicit SecretBuffer(size_t n) : data_(n) {}
+
+    ~SecretBuffer() {
+        if (!data_.empty()) {
+            OPENSSL_cleanse(data_.data(), data_.size());
+        }
+    }
+
+    unsigned char* data() { return data_.data(); }
+    const unsigned char* data() const { return data_.data(); }
+    size_t size() const { return data_.size(); }
+
+    SecretBuffer(const SecretBuffer&) = delete;
+    SecretBuffer& operator=(const SecretBuffer&) = delete;
+
+    SecretBuffer(SecretBuffer&& other) noexcept : data_(std::move(other.data_)) {}
+
+private:
+    std::vector<unsigned char> data_;
+};
+
+static void handleOpenSSLError(const std::string& operation) {
+    char errorBuf[256];
+    ERR_error_string_n(ERR_get_error(), errorBuf, sizeof(errorBuf));
+    throw std::runtime_error(operation + " failed: " + std::string(errorBuf));
+}
+
+static SecretBuffer deriveKey(const SecureString& password, const format::Header& header) {
+    if (password.value.size() > INT_MAX) throw std::runtime_error("Password exceeds OpenSSL length limit");
+    std::cout << "Deriving key..." << std::endl;
+    SecretBuffer key(AES_KEYLEN);
+
+    if (!PKCS5_PBKDF2_HMAC(password.value.c_str(), static_cast<int>(password.value.size()),
+        header.salt(), SALT_SIZE,
+        header.legacy() ? 100000000 : PBKDF2_ITERATIONS, EVP_sha256(),
+        static_cast<int>(key.size()), key.data())) {
+        handleOpenSSLError("Key derivation");
+    }
+    return key;
+}
+
+Cipher::Cipher(const format::Header& header, const SecureString& password, bool encrypt)
+    : header(header), encrypt(encrypt), ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free) {
+    if (!ctx) {
+        throw std::runtime_error("[ERROR] Failed to create cipher context");
+    }
+
+    SecretBuffer key = deriveKey(password, header);
+    if (!EVP_CipherInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, key.data(), header.iv(), encrypt)) {
+        handleOpenSSLError("Cipher initialization");
+    }
+
+    int len;
+    if (!header.legacy() && !EVP_CipherUpdate(ctx.get(), nullptr, &len,
+        header.bytes.data(), static_cast<int>(header.bytes.size()))) {
+        handleOpenSSLError("Header authentication");
+    }
+}
+
+void Cipher::process(std::ifstream& input, std::streamsize payloadSize, AtomicOutput* sink,
+                     SecureString& name, const std::string& label) {
+    if (encrypt && !sink) throw std::logic_error("Encryption requires an output");
+    SecretBuffer buffer(BUFFER_SIZE);
+    SecretBuffer result(BUFFER_SIZE + EVP_MAX_BLOCK_LENGTH);
+    auto transform = [&](const unsigned char* data, size_t bytes) {
+        int length;
+        if (!EVP_CipherUpdate(ctx.get(), result.data(), &length, data, static_cast<int>(bytes))
+            || length != static_cast<int>(bytes)) {
+            handleOpenSSLError(label);
+        }
+    };
+    if (encrypt) sink->write(header.bytes.data(), header.bytes.size());
+    SecretBuffer original(header.nameLength);
+    if (header.nameLength) {
+        if (encrypt) {
+            transform(reinterpret_cast<const unsigned char*>(name.value.data()), header.nameLength);
+            sink->write(result.data(), header.nameLength);
+        } else {
+            format::readExact(input, buffer.data(), header.nameLength);
+            transform(buffer.data(), header.nameLength);
+            std::copy_n(result.data(), header.nameLength, original.data());
+        }
+    }
+    std::streamsize total = 0;
+    if (!payloadSize) showProgress(0, 0, label);
+    while (total < payloadSize) {
+        checkCancelled();
+        const auto count = std::min<std::streamsize>(payloadSize - total, BUFFER_SIZE);
+        format::readExact(input, buffer.data(), count);
+        transform(buffer.data(), count);
+        if (sink) sink->write(result.data(), count);
+        total += count;
+        showProgress(total, payloadSize, label);
+    }
+    checkCancelled();
+    unsigned char tag[TAG_SIZE];
+    if (!encrypt) {
+        format::readExact(input, tag, TAG_SIZE);
+        if (!EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, TAG_SIZE, tag)) {
+            handleOpenSSLError("Setting authentication tag");
+        }
+        std::cout << "Verifying authentication tag..." << std::endl;
+    }
+    int length;
+    if (!EVP_CipherFinal_ex(ctx.get(), result.data(), &length)) {
+        if (encrypt) handleOpenSSLError("Encryption finalization");
+        throw std::runtime_error("Wrong password or tampered file.");
+    }
+    if (sink) sink->write(result.data(), length);
+    if (encrypt) {
+        if (!EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, TAG_SIZE, tag)) {
+            handleOpenSSLError("Getting authentication tag");
+        }
+        sink->write(tag, TAG_SIZE);
+    } else if (header.nameLength) {
+        name.value.assign(reinterpret_cast<const char*>(original.data()), original.size());
+    }
+}
