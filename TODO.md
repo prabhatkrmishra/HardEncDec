@@ -71,9 +71,9 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Commit the scan and permission changes with their tests.
 
 ## 2 — Long filenames and conflict handling
-- [ ] Fit generated output names to filesystem limits, preserving Unicode, suffixes and conflict numbering.
-- [ ] Reread the changes, exercise maximum-length names and collisions on real files, and fix any bugs found.
-- [ ] Commit the naming changes with their tests.
+- [x] Fit generated output names to filesystem limits, preserving Unicode, suffixes and conflict numbering.
+- [x] Reread the changes, exercise maximum-length names and collisions on real files, and fix any bugs found.
+- [x] Commit the naming changes with their tests.
 
 ## 3 — Cancellation and early length checks
 - [ ] Make Ctrl+C responsive during derivation, check lengths before derivation when available, and support checking existing v4 files against a known size.

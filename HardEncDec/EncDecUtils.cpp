@@ -616,6 +616,60 @@ bool askOverwrite() {
     }
 }
 
+// A filename limit counts bytes on Linux and UTF-16 code units on Windows.
+size_t filenameLimit(const fs::path& path) {
+    const auto directory = path.has_parent_path() ? path.parent_path() : fs::path(".");
+#ifdef _WIN32
+    auto absolute = fs::absolute(directory).native();
+    DWORD units = 0;
+    if (!GetVolumeInformationW(fs::absolute(directory).root_path().c_str(), nullptr, 0,
+                               nullptr, &units, nullptr, nullptr, 0) || !units) units = 255;
+    if (absolute.starts_with(L"\\\\?\\")) return units;
+    // Also support executables using the traditional Win32 full path limit.
+    if (!absolute.ends_with(L'\\')) absolute += L'\\';
+    if (absolute.size() >= MAX_PATH - 1) throw std::runtime_error("Output folder path is too long");
+    return std::min<size_t>(units, MAX_PATH - 1 - absolute.size());
+#else
+    const long limit = ::pathconf(directory.c_str(), _PC_NAME_MAX);
+    return limit > 0 ? static_cast<size_t>(limit) : 255;
+#endif
+}
+
+// Reserve space for the extension and number before cutting the stem. For
+// an unusually long extension, treat it as part of the text to shorten.
+static fs::path fittedName(const fs::path& path, size_t limit, unsigned number) {
+    auto stem = path.stem().native();
+    auto extension = path.extension().native();
+    const auto suffix = number ? fs::path(" (" + std::to_string(number) + ")").native()
+                               : fs::path::string_type{};
+    if (limit <= suffix.size()) throw std::runtime_error("Output name has no room for a number");
+    if (extension.size() + suffix.size() >= limit) {
+        stem += extension;
+        extension.clear();
+    }
+    const size_t room = limit - extension.size() - suffix.size();
+    if (stem.size() > room) {
+        size_t end = room;
+#ifdef _WIN32
+        if (end && stem[end - 1] >= 0xd800 && stem[end - 1] <= 0xdbff) --end;
+#else
+        while (end && (stem[end] & 0xc0) == 0x80) --end;
+#endif
+        stem.resize(end);
+        if (stem.empty()) stem = fs::path("_").native();
+    }
+    return path.parent_path() / (stem + suffix + extension);
+}
+
+fs::path availablePath(const fs::path& path) {
+    const auto limit = filenameLimit(path);
+    for (unsigned n = 0; n <= 100000; ++n) {
+        const auto candidate = fittedName(path, limit, n);
+        if (fs::symlink_status(candidate).type() == fs::file_type::not_found) return candidate;
+    }
+    throw std::runtime_error("Cannot find an unused filename");
+}
+
 fs::path getOutputFilename(const fs::path& inputFilename, Operation operation) {
     if (operation == Operation::Encrypt) return fs::path(inputFilename).concat(".enc");
 

@@ -262,18 +262,6 @@ static void summarize(const std::string& operation, uintmax_t size, double deriv
     std::cout << report.str() << std::flush;
 }
 
-static fs::path availablePath(const fs::path& path) {
-    auto candidate = path;
-    for (unsigned n = 1; n <= 100000; ++n) {
-        if (fs::symlink_status(candidate).type() == fs::file_type::not_found) return candidate;
-        auto leaf = path.stem();
-        leaf += " (" + std::to_string(n) + ")";
-        leaf += path.extension();
-        candidate = path.parent_path() / leaf;
-    }
-    throw std::runtime_error("Cannot find an unused filename");
-}
-
 struct BatchSession {
     std::optional<FileState> key;
     std::optional<SecureString> password;
@@ -327,19 +315,41 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     std::optional<FileState> expected, keyState;
     const uintmax_t needed = static_cast<uintmax_t>(payloadSize) + (encrypt ? overhead : 0);
     if (!verify) {
+        bool shortened = false;
         if (target.empty()) {
-            options.output = getOutputFilename(filename, operation);
+            target = getOutputFilename(filename, operation);
+            if (!options.restore && target.filename().native().size() > filenameLimit(target)) {
+                // A shortened suggestion may belong to a different file. Never
+                // assume --overwrite authorized replacing that file.
+                target = availablePath(target);
+                shortened = true;
+                std::cout << "Shortened output name to fit the destination.\n";
+            }
             if (isInteractive() && options.operation == Operation::Ask && !options.restore) {
                 auto path = getInput("Output path [Enter for " + utf8(target) + "]: ");
                 if (inputClosed()) return false;
-                if (!path.empty()) { options.output = nativePath(path); offerName = false; }
+                if (!path.empty()) {
+                    target = nativePath(path);
+                    offerName = false;
+                    shortened = false;
+                }
             }
         }
         checkDestination(target, needed);
-        if (options.unique && !options.restore) target = availablePath(target);
-        if (!options.restore) std::cout << "Output: " << utf8(target) << std::endl;
-        if (!options.restore) expected = inspectFile(target);
-        if (expected && options.unique) throw std::runtime_error("Output appeared during selection");
+        if (!options.restore) {
+            if (!target.has_filename() || target.filename() == "." || target.filename() == "..") {
+                throw std::runtime_error("Expected an output filename");
+            }
+            if (target.filename().native().size() > filenameLimit(target)) {
+                throw std::runtime_error("Output filename is too long. Choose a shorter --output path");
+            }
+            if (options.unique && !shortened) target = availablePath(target);
+            std::cout << "Output: " << utf8(target) << std::endl;
+            expected = inspectFile(target);
+            if (expected && (shortened || options.unique)) {
+                throw std::runtime_error("Output appeared during selection");
+            }
+        }
         if (expected && fs::equivalent(filename, target)) {
             throw std::runtime_error("Destination refers to the input file");
         }
@@ -417,7 +427,10 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
             if (options.restore) throw std::runtime_error("Unsafe original name. Use --output instead");
         } else {
             auto candidate = filename.parent_path() / nativePath(name.value);
-            if (options.unique || (offerName && candidate != target)) candidate = availablePath(candidate);
+            if (options.unique || (offerName && candidate != target) ||
+                candidate.filename().native().size() > filenameLimit(candidate)) {
+                candidate = availablePath(candidate);
+            }
             if (options.restore || (target != candidate && suggestName(candidate))) {
                 if (inspectFile(candidate)) {
                     throw std::runtime_error("Original name already exists. Choose a different --output path");

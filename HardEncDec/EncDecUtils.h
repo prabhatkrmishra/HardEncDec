@@ -31,6 +31,8 @@ bool isInteractive();
 enum class Operation { Ask, Encrypt, Decrypt, Verify, Info, Cancel };
 Operation chooseOperation(bool looksEncrypted);
 
+size_t filenameLimit(const std::filesystem::path& path);
+std::filesystem::path availablePath(const std::filesystem::path& path);
 std::filesystem::path getOutputFilename(const std::filesystem::path& inputFilename, Operation operation);
 std::string getInput(const std::string& prompt);
 bool readInputLine(std::string& out, const std::string& prompt, bool masked, size_t limit = 0);

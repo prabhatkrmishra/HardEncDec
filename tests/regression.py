@@ -82,6 +82,26 @@ class Quick(Case):
         self.assertIn(b'Scan incomplete', out)
         self.assertEqual(out.count(b'Unverified header'), 2)
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX filename limits')
+    def test_long_names(self):
+        limit = os.pathconf(self.root, 'PC_NAME_MAX')
+        if not 64 <= limit <= 4096:
+            self.skipTest('Unexpected filesystem name limit')
+        name = '🌱' * (limit // 4) + 'a' * (limit % 4)
+        (self.root / name).write_bytes(V3)
+        for operation, suffix in [('--encrypt', '.enc'), ('--decrypt', '.decrypted')]:
+            with self.subTest(operation=operation):
+                suggested = '🌱' * ((limit - len(suffix)) // 4) + suffix
+                (self.root / suggested).write_bytes(b'keep')
+                numbered = '🌱' * ((limit - 4 - len(suffix)) // 4) + ' (1)' + suffix
+                text = self.call(operation, '--password', '--overwrite', name, status=2)
+                self.assertIn(('Output: ' + numbered).encode(), text)
+                self.assertEqual((self.root / suggested).read_bytes(), b'keep')
+                self.assertFalse((self.root / numbered).exists())
+        text = self.call('--decrypt', '--password', '--output', name + 'x', name, status=1)
+        self.assertIn(b'Output filename is too long', text)
+        self.assertNotIn(b'Enter password', text)
+
     def test_keys(self):
         self.call('--generate-key', '--output', 'test.key', status=1)
         self.call('--generate-key', '--overwrite', status=1)
@@ -97,6 +117,7 @@ class Quick(Case):
         self.call('--decrypt', 'missing', status=1)
         self.call('--decrypt', '--encrypt', 'test.key', status=1)
         self.call('--encrypt', '--output', status=1)
+        self.call('--encrypt', '--password', '--output', './', '--unique', 'test.key', status=1)
         self.call('--encrypt', *KEY, '--password', 'test.key', status=1)
         self.call('test.key', data=b'c', status=2)
         (self.root / 'input').write_bytes(b'x')

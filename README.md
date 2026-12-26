@@ -18,8 +18,9 @@ supply one or more file paths or drop files onto the Windows executable.
 - Accept the suggested destination or type a path. Encryption appends `.enc`.
   Decryption strips one final `.enc` (case insensitive) or appends `.decrypted`
   when the suffix is absent or the basename is literally `.enc`. For example,
-  `renamed.bin` becomes `renamed.bin.decrypted`. Use a shorter path if the default
-  exceeds a filesystem limit.
+  `renamed.bin` becomes `renamed.bin.decrypted`. If a generated name would
+  exceed the filesystem limit, HardEncDec shortens the stem and numbers any
+  conflicts, even with `--overwrite`. Explicit output names must fit as entered.
 - Choose **p** to type a password, **k** for `password.key` in the working directory
   or **f** to select another key file. Password confirmation applies only to
   encryption. Keep a private backup of your key. Generating a new key never
