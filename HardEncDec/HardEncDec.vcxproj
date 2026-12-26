@@ -71,8 +71,8 @@
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
-    <OpenSSLRoot Condition="'$(OpenSSLRoot)'=='' and '$(Platform)'=='x64'">C:\OpenSSL-Win64</OpenSSLRoot>
-    <OpenSSLRoot Condition="'$(OpenSSLRoot)'=='' and '$(Platform)'=='Win32'">C:\OpenSSL-Win32</OpenSSLRoot>
+    <OpenSSLRoot Condition="'$(OpenSSLRoot)'=='' and '$(Platform)'=='x64'">C:\Program Files\OpenSSL-Win64</OpenSSLRoot>
+    <OpenSSLRoot Condition="'$(OpenSSLRoot)'=='' and '$(Platform)'=='Win32'">C:\Program Files (x86)\OpenSSL-Win32</OpenSSLRoot>
     <OpenSSLArch Condition="'$(Platform)'=='x64'">x64</OpenSSLArch>
     <OpenSSLArch Condition="'$(Platform)'=='Win32'">x86</OpenSSLArch>
     <OpenSSLRuntime Condition="'$(Configuration)'=='Debug'">MTd</OpenSSLRuntime>

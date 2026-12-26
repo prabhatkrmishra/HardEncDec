@@ -231,8 +231,8 @@ ctest --test-dir build -C Release -j 2 --output-on-failure
 
 Alternatively open `HardEncDec.sln`. The MSBuild project expects static
 `libcrypto_static.lib` under `$(OpenSSLRoot)\lib\VC\$(OpenSSLArch)\MT` (or
-`MTd` for Debug). Defaults are `C:\OpenSSL-Win64` and `x64`, or
-`C:\OpenSSL-Win32` and `x86`. Override these properties for your installation.
+`MTd` for Debug). Defaults are `C:\Program Files\OpenSSL-Win64` and `x64`, or
+`C:\Program Files (x86)\OpenSSL-Win32` and `x86`. Override these properties for your installation.
 
 For a quick check add `-R Quick` to the CTest command. The full suite uses
 production derivation settings and can take several minutes. It includes v3,
