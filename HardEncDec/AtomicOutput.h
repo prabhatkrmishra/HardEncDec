@@ -22,6 +22,7 @@ public:
     AtomicOutput(const AtomicOutput&) = delete;
     AtomicOutput& operator=(const AtomicOutput&) = delete;
     void write(const void* data, size_t size);
+    void selectSibling(const std::filesystem::path& target, std::optional<FileState> expected);
     void commit();
 
 private:

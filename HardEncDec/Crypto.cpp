@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <climits>
 #include <iostream>
+#include <future>
 #include <openssl/err.h>
 
 // Zeroes itself on destruction, so the derived key and plaintext chunks do not
@@ -39,7 +40,6 @@ static void handleOpenSSLError(const std::string& operation) {
 
 static SecretBuffer deriveKey(const SecureString& password, const format::Header& header) {
     if (password.value.size() > INT_MAX) throw std::runtime_error("Password exceeds OpenSSL length limit");
-    std::cout << "Deriving key..." << std::endl;
     SecretBuffer key(AES_KEYLEN);
 
     if (!PKCS5_PBKDF2_HMAC(password.value.c_str(), static_cast<int>(password.value.size()),
@@ -57,7 +57,26 @@ Cipher::Cipher(const format::Header& header, const SecureString& password, bool 
         throw std::runtime_error("[ERROR] Failed to create cipher context");
     }
 
-    SecretBuffer key = deriveKey(password, header);
+    std::cout << "Deriving key..." << std::endl;
+    auto derive = [&]() {
+        if (!isInteractive()) return deriveKey(password, header);
+        const auto start = std::chrono::steady_clock::now();
+        auto pending = std::async(std::launch::async, [&]() { return deriveKey(password, header); });
+        while (pending.wait_for(std::chrono::seconds(1)) == std::future_status::timeout) {
+            try {
+                checkCancelled();
+            } catch (const Cancelled&) {
+                std::cout << "\rCancelling after key derivation..." << std::endl;
+                throw;
+            }
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            std::cout << "\rDeriving key... " << std::chrono::duration_cast<std::chrono::seconds>(elapsed).count()
+                      << " s" << std::flush;
+        }
+        std::cout << "\r\033[2K" << std::flush;
+        return pending.get();
+    };
+    SecretBuffer key = derive();
     if (!EVP_CipherInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, key.data(), header.iv(), encrypt)) {
         handleOpenSSLError("Cipher initialization");
     }
@@ -93,8 +112,9 @@ void Cipher::process(std::ifstream& input, std::streamsize payloadSize, AtomicOu
             std::copy_n(result.data(), header.nameLength, original.data());
         }
     }
+    Progress progress;
     std::streamsize total = 0;
-    if (!payloadSize) showProgress(0, 0, label);
+    if (!payloadSize) progress.update(0, 0, label);
     while (total < payloadSize) {
         checkCancelled();
         const auto count = std::min<std::streamsize>(payloadSize - total, BUFFER_SIZE);
@@ -102,7 +122,7 @@ void Cipher::process(std::ifstream& input, std::streamsize payloadSize, AtomicOu
         transform(buffer.data(), count);
         if (sink) sink->write(result.data(), count);
         total += count;
-        showProgress(total, payloadSize, label);
+        progress.update(total, payloadSize, label);
     }
     checkCancelled();
     unsigned char tag[TAG_SIZE];

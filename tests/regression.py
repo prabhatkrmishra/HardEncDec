@@ -132,6 +132,17 @@ class Quick(Case):
         self.assertIn(b'active key', self.call('--encrypt', *KEY, 'test.key', status=1))
         self.assertFalse((self.root / 'bad').exists())
 
+    def test_prompt_options(self):
+        (self.root / 'test file').write_bytes(V3)
+        text = self.call(data=b'2"test file"\ni0')
+        self.assertIn(b'Unverified header', text)
+        self.call('--decrypt', '--restore-name', 'test file', status=1)
+        self.call('--decrypt', '--restore-name', '--output', 'out', 'test file', status=1)
+        text = self.call('--verify', '--password', '--max-password-bytes', '3', 'test file',
+                         data='🦉\n'.encode(), status=1)
+        self.assertIn(b'3 byte limit', text)
+        self.assertNotIn(b'Deriving key', text)
+
     def test_preflight(self):
         for data in (V3[:44], b'plain' * 20, b'HARDENC\x05' + bytes(60),
                      b'HARDENC\x04' + bytes(60),

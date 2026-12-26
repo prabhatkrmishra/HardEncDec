@@ -3,6 +3,7 @@ file(STRINGS "HardEncDec/Version.h" version_line REGEX "APP_VERSION")
 string(REGEX MATCH "[0-9]+[.][0-9]+[.][0-9]+" app_version "${version_line}")
 project(HardEncDec VERSION ${app_version} LANGUAGES CXX)
 
+find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_executable(HardEncDec
     HardEncDec/HardEncDec.cpp
@@ -10,7 +11,7 @@ add_executable(HardEncDec
     HardEncDec/EncDecUtils.cpp
     HardEncDec/AtomicOutput.cpp)
 target_compile_features(HardEncDec PRIVATE cxx_std_20)
-target_link_libraries(HardEncDec PRIVATE OpenSSL::Crypto)
+target_link_libraries(HardEncDec PRIVATE OpenSSL::Crypto Threads::Threads)
 if(WIN32)
     target_link_libraries(HardEncDec PRIVATE advapi32 crypt32 ws2_32 user32 bcrypt)
 endif()

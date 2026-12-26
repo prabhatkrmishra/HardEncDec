@@ -2,6 +2,7 @@
 #include <cctype>
 #include <cstring>
 #include <optional>
+#include <sstream>
 #include <string_view>
 #include <vector>
 #include <filesystem>
@@ -149,6 +150,7 @@ int escapeByte() {
 // mistaken for a menu choice, and an isolated Escape must not block input.
 int escapeKey() {
     int prefix = escapeByte();
+    if (prefix == EOF) return 27;
     if (prefix == 3 || prefix == 4 || prefix == '\n' || prefix == '\r') return prefix;
     if (prefix != '[' && prefix != 'O') return Ignore;
     std::string args;
@@ -247,7 +249,8 @@ private:
             case VK_HOME: return Home;
             case VK_END: return End;
             case VK_DELETE: return Delete;
-            case VK_UP: case VK_DOWN: case VK_ESCAPE: return Ignore;
+            case VK_UP: case VK_DOWN: return Ignore;
+            case VK_ESCAPE: return 27;
             }
             wchar_t ch = key.uChar.UnicodeChar;
             if (!ch) continue;
@@ -354,6 +357,8 @@ public:
         }
     }
 
+    void setMasked(bool hide) { masked = hide; }
+
     void draw(const std::string& text, size_t cursor, size_t appended) {
         if (appended) {
             const auto glyph = masked ? std::string_view("*") :
@@ -417,6 +422,7 @@ public:
             std::cout.write(line.data() + starts[caretRow], caret - starts[caretRow]);
         }
         std::cout.flush();
+        OPENSSL_cleanse(line.data(), line.size());
     }
 
 private:
@@ -424,6 +430,45 @@ private:
     bool masked;
     std::string label;
     size_t row = 0, column = 0;
+};
+// Completion applies only to paths, never to a password. Expand a unique
+// prefix or cycle through matches on repeated Tab presses.
+class PathCompletion {
+    std::vector<std::string> matches;
+    size_t index = 0;
+public:
+    void reset() { matches.clear(); index = 0; }
+
+    void complete(std::string& text, size_t& cursor) {
+        if (matches.empty()) {
+            const bool quoted = !text.empty() && (text.front() == '"' || text.front() == '\'');
+            if (quoted && !cursor) return;
+            const size_t last = cursor - (quoted && cursor > 1 && text[cursor - 1] == text.front());
+            const auto typed = nativePath(text.substr(quoted, last - quoted));
+            const auto directory = typed.has_parent_path() ? typed.parent_path() : fs::path(".");
+            const auto prefix = utf8(typed.filename());
+            const auto base = text.substr(0, last - prefix.size());
+            auto suffix = text.substr(last);
+            if (quoted && (text.size() == 1 || text.back() != text.front())) suffix += text.front();
+            std::error_code error;
+            for (fs::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
+                std::string item = utf8(it->path().filename());
+                if (!item.starts_with(prefix) || (prefix.empty() && item.starts_with('.'))) continue;
+                if (std::any_of(item.begin(), item.end(), [](unsigned char c) { return c < 32 || c == 127; })) continue;
+                std::error_code typeError;
+                if (it->is_directory(typeError)) item += static_cast<char>(fs::path::preferred_separator);
+                matches.push_back(base + item + suffix);
+            }
+            std::sort(matches.begin(), matches.end());
+            tail = suffix.size();
+        }
+        if (matches.empty()) { std::cout << '\a' << std::flush; return; }
+        text = matches[index];
+        cursor = text.size() - tail;
+        index = (index + 1) % matches.size();
+    }
+private:
+    size_t tail = 0;
 };
 } // namespace
 
@@ -437,6 +482,7 @@ int readImmediateKey() {
     ConsoleInput input;
     int ch;
     do { ch = input.next(); } while (ch >= Ignore);
+    if (ch == 27) return -1;
     if (ch == EOF || ch == 3 || ch == 4) {
         g_inputClosed = true;
         return -1;
@@ -444,24 +490,40 @@ int readImmediateKey() {
     return ch == '\n' ? '\r' : ch;
 }
 
-bool readInputLine(std::string& out, const std::string& prompt, bool masked) {
+bool readInputLine(std::string& out, const std::string& prompt, bool masked, size_t limit) {
     out.clear();
     if (masked) out.reserve(256);
     ConsoleInput input;
     std::optional<LineDisplay> display;
     if (isInteractive()) display.emplace(prompt, masked);
     else std::cout << prompt << std::flush;
+    PathCompletion completion;
+    bool revealed = false;
     size_t cursor = 0;
     for (;;) {
         int ch = input.next();
         const bool cancelled = ch == EOF || ch == 3 || ch == 4;
-        if (cancelled || ch == '\r' || ch == '\n') {
-            if (display && cursor != out.size()) display->draw(out, out.size(), 0);
+        const bool escape = display && ch == 27;
+        if (cancelled || escape || ch == '\r' || ch == '\n') {
+            if (revealed) display->setMasked(true);
+            if (display && (revealed || cursor != out.size())) display->draw(out, out.size(), 0);
             std::cout << std::endl;
             if (cancelled) g_inputClosed = true;
-            return !cancelled;
+            return !cancelled && !escape;
         }
         if (display) {
+            if (ch == '\t' && !masked) {
+                completion.complete(out, cursor);
+                display->draw(out, cursor, 0);
+                continue;
+            }
+            completion.reset();
+            if (masked && ch == 18) { // Ctrl+R toggles visibility for this prompt.
+                revealed = !revealed;
+                display->setMasked(!revealed);
+                display->draw(out, cursor, 0);
+                continue;
+            }
             switch (ch) {
             case 1: ch = Home; break;   // Ctrl+A
             case 2: ch = Left; break;   // Ctrl+B
@@ -510,6 +572,16 @@ bool readInputLine(std::string& out, const std::string& prompt, bool masked) {
                 }
                 bytes[i] = static_cast<char>(c);
             }
+            if (masked && limit && out.size() + length > limit) {
+                OPENSSL_cleanse(bytes, sizeof(bytes));
+                g_inputClosed = true;
+                if (revealed) {
+                    display->setMasked(true);
+                    display->draw(out, out.size(), 0);
+                    std::cout << std::endl;
+                }
+                throw std::runtime_error("Password exceeds the configured " + std::to_string(limit) + " byte limit");
+            }
             if (cursor == out.size()) appended = length;
             out.insert(cursor, bytes, length);
             cursor += length;
@@ -522,7 +594,10 @@ bool readInputLine(std::string& out, const std::string& prompt, bool masked) {
 
 std::string getInput(const std::string& prompt) {
     std::string input;
-    if (!readInputLine(input, prompt, false)) return {};
+    if (!readInputLine(input, prompt, false)) throw Cancelled{};
+    if (input.size() >= 2 && (input.front() == '"' || input.front() == '\'') && input.back() == input.front()) {
+        return input.substr(1, input.size() - 2);
+    }
     return input;
 }
 
@@ -555,13 +630,32 @@ fs::path getOutputFilename(const fs::path& inputFilename, Operation operation) {
     return fs::path(inputFilename).concat(".decrypted");
 }
 
-void showProgress(std::streamsize current, std::streamsize total, const std::string& operation) {
-    const bool interactive = isInteractive();
-    if (!interactive && current != total) return;
+std::string humanSize(uintmax_t bytes) {
+    const char* units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"};
+    size_t index = 0;
+    double value = static_cast<double>(bytes);
+    while (value >= 1024 && index + 1 < std::size(units)) {
+        value /= 1024;
+        ++index;
+    }
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(index ? 2 : 0) << value << ' ' << units[index];
+    return out.str();
+}
+
+void Progress::update(std::streamsize current, std::streamsize total, const std::string& operation) {
+    const auto now = Clock::now();
+    if (current != total && (!interactive || now - last < std::chrono::milliseconds(150))) return;
+    last = now;
+    const double seconds = std::chrono::duration<double>(now - start).count();
+    const double rate = seconds > 0 ? current / seconds : 0;
     const double fraction = total ? static_cast<double>(current) / total : 1.0;
-    const int filled = static_cast<int>(fraction * 30);
-    std::cout << (interactive ? "\r[" : "[") << operation << "] [" << std::string(filled, '#') << std::string(30 - filled, '-')
-              << "] " << std::setw(3) << static_cast<int>(fraction * 100) << "% ("
-              << current << "/" << total << " bytes)" << std::flush;
+    std::ostringstream line;
+    line << operation << " " << static_cast<int>(fraction * 100) << "% | "
+         << humanSize(current) << " / " << humanSize(total) << " | "
+         << std::fixed << std::setprecision(1) << rate / 1e6 << " MB/s";
+    if (rate && current != total) line << " | ETA " << (total - current) / rate << " s";
+    if (interactive) std::cout << "\r\033[2K";
+    std::cout << line.str() << std::flush;
     if (current == total) std::cout << std::endl;
 }

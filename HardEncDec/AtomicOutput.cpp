@@ -1,5 +1,5 @@
 #include "AtomicOutput.h"
-#include "Crypto.h"
+#include "EncDecUtils.h"
 #include <openssl/rand.h>
 #include <stdexcept>
 #include <system_error>
@@ -163,6 +163,14 @@ void AtomicOutput::write(const void* data, size_t size) {
         next += written;
         size -= written;
     }
+}
+
+void AtomicOutput::selectSibling(const fs::path& target, std::optional<FileState> expected) {
+    if (target.parent_path() != target_.parent_path() || target == scratch_) {
+        throw std::runtime_error("Restored name must stay in the output folder");
+    }
+    target_ = target;
+    expected_ = expected;
 }
 
 void AtomicOutput::commit() {

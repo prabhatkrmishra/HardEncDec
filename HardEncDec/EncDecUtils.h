@@ -4,6 +4,7 @@
 #define ENCDEC_UTILS_H
 
 #include <cstdint>
+#include <chrono>
 #include <iosfwd>
 #include <filesystem>
 #include <string>
@@ -32,10 +33,20 @@ Operation chooseOperation(bool looksEncrypted);
 
 std::filesystem::path getOutputFilename(const std::filesystem::path& inputFilename, Operation operation);
 std::string getInput(const std::string& prompt);
-bool readInputLine(std::string& out, const std::string& prompt, bool masked);
+bool readInputLine(std::string& out, const std::string& prompt, bool masked, size_t limit = 0);
 int readImmediateKey();
 bool inputClosed();
 
-void showProgress(std::streamsize current, std::streamsize total, const std::string& operation);
+struct Cancelled {};
+void checkCancelled();
+std::string humanSize(uintmax_t bytes);
+class Progress {
+    using Clock = std::chrono::steady_clock;
+    const bool interactive = isInteractive();
+    const Clock::time_point start = Clock::now();
+    Clock::time_point last{};
+public:
+    void update(std::streamsize current, std::streamsize total, const std::string& operation);
+};
 
 #endif

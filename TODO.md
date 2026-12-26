@@ -46,9 +46,9 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Commit the engine and fixes together.
 
 ## 2 — CLI editing, progress and recovery
-- [ ] Add quoted paths, Tab, Escape, password visibility and optional limits, authenticated name recovery, elapsed time, rates, ETA and summaries. Benchmark chunk sizes.
-- [ ] Reread changes, exercise the terminal and recovery, and fix bugs.
-- [ ] Commit the CLI and fixes together.
+- [x] Add quoted paths, Tab, Escape, password visibility and optional limits, authenticated name recovery, elapsed time, rates, ETA and summaries. Benchmark chunk sizes.
+- [x] Reread changes, exercise the terminal and recovery, and fix bugs.
+- [x] Commit the CLI and fixes together.
 
 ## 3 — Batches, metadata and release checks
 - [ ] Handle multiple files and opt-in folders, resolve conflicts, preserve private permissions and add optional timestamp metadata. Expand large-file tests and documentation.

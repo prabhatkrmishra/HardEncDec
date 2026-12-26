@@ -32,6 +32,3 @@ private:
     bool encrypt;
     std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx;
 };
-
-struct Cancelled {};
-void checkCancelled();
