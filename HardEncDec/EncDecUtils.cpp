@@ -137,7 +137,7 @@ bool isInteractive() {
 
 namespace {
 // Keep navigation events distinct from both UTF-8 bytes and EOF.
-enum Key { Ignore = 256, Left, Right, Home, End, Delete, WordLeft, WordRight };
+enum Key { Ignore = 256, Left, Right, Home, End, Backspace, Delete, WordLeft, WordRight };
 
 #ifndef _WIN32
 int escapeByte() {
@@ -531,6 +531,7 @@ bool readInputLine(std::string& out, const std::string& prompt, bool masked, siz
             case 2: ch = Left; break;   // Ctrl+B
             case 5: ch = End; break;    // Ctrl+E
             case 6: ch = Right; break;  // Ctrl+F
+            case 8: case 127: ch = Backspace; break;
             }
         }
         size_t appended = 0;
@@ -551,7 +552,7 @@ bool readInputLine(std::string& out, const std::string& prompt, bool masked, siz
         case Delete:
             eraseRange(out, cursor, nextChar(out, cursor));
             break;
-        case 8: case 127: {
+        case Backspace: {
             const auto before = previousChar(out, cursor);
             eraseRange(out, before, cursor);
             cursor = before;
@@ -559,7 +560,7 @@ bool readInputLine(std::string& out, const std::string& prompt, bool masked, siz
         }
         default: {
             // Validate a complete UTF-8 scalar before inserting it at the cursor.
-            if (ch < 32 || (ch >= 128 && ch < 194) || ch > 244) {
+            if (ch < 32 || (ch >= 127 && ch < 194) || ch > 244) {
                 g_inputClosed = true;
                 throw std::runtime_error("Unsupported control character or invalid UTF-8 input");
             }

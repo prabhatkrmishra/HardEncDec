@@ -30,6 +30,7 @@ public:
     void commit();
 
 private:
+    void publish();
     std::filesystem::path target_, scratch_;
     std::optional<FileState> expected_;
 #ifdef _WIN32

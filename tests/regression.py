@@ -122,6 +122,31 @@ class Quick(Case):
         if os.name == 'posix':
             self.assertEqual(key.stat().st_mode & 0o077, 0)
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX creation masks')
+    def test_key_permissions(self):
+        for mask in (0, 0o022, 0o077, 0o277, 0o477, 0o777):
+            with self.subTest(mask=oct(mask)):
+                key = self.root / f'new-{mask}.key'
+                result = subprocess.run([EXE, '--generate-key', '--output', key], cwd=self.root,
+                                        umask=mask, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertEqual(key.stat().st_mode & 0o777, 0o600 & ~mask)
+                self.assertEqual(key.stat().st_size, 64)
+                self.assertEqual(b'without owner read permission' in result.stderr, bool(mask & 0o400))
+
+    def test_redirected_editing_bytes(self):
+        (self.root / 'source').write_bytes(V5)
+        for byte in (b'\x08', b'\x7f'):
+            edited = b'ab' + byte + b'c\r\n'
+            for op, data in [('--encrypt', edited + b'ac\n'), ('--encrypt', b'ac\n' + edited),
+                             ('--decrypt', edited), ('--verify', edited)]:
+                with self.subTest(op=op, data=data):
+                    out = self.call(op, '--password', 'source', data=data, status=1)
+                    self.assertIn(b'Unsupported control character', out)
+                    self.assertNotIn(b'Deriving key', out)
+        self.assertFalse((self.root / 'source.enc').exists())
+        self.assertFalse((self.root / 'source.decrypted').exists())
+
     def test_arguments_and_paths(self):
         self.call('--help')
         self.call('--decrypt', 'missing', status=1)
@@ -173,7 +198,7 @@ class Quick(Case):
                 prompt(b'Enter file path', b'"sam\t\n')
                 self.assertIn(b'Input: sample file', prompt(b'[e/D/c]', b'v'))
                 prompt(b'[p/k/f/c]', b'p')
-                prompt(b'Enter password', b'show\x12')
+                prompt(b'Enter password', b'shoQ\x08w\x12')
                 prompt(b'show', b'\x12')
                 prompt(b'****', b'\x1b')
                 prompt(b'Choose option', b'\x1b[A2')
@@ -491,6 +516,26 @@ class Batch(Case):
 
 
 class Metadata(Case):
+    @unittest.skipUnless(os.name == 'posix', 'POSIX permissions')
+    def test_unreadable_output_warning(self):
+        source = self.root / 'sample'
+        source.write_bytes(b'example')
+        encrypted = self.root / 'sample.enc'
+        result = subprocess.run([EXE, '--encrypt', *KEY, source], cwd=self.root,
+                                umask=0o477, capture_output=True, timeout=420)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(encrypted.stat().st_mode & 0o777, 0o200)
+        self.assertIn(b'without owner read permission', result.stderr)
+        encrypted.chmod(0o600)
+        target = self.root / 'existing'
+        target.write_bytes(b'keep private')
+        target.chmod(0o200)
+        out = self.call('--decrypt', *KEY, '--overwrite', '--output', target, encrypted)
+        self.assertIn(b'without owner read permission', out)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o200)
+        target.chmod(0o600)
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+
     def test_large_file(self):
         import filecmp
         source = self.root / 'report.bin'

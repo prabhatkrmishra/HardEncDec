@@ -1,6 +1,7 @@
 #include "AtomicOutput.h"
 #include "EncDecUtils.h"
 #include <openssl/rand.h>
+#include <iostream>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -228,6 +229,16 @@ void AtomicOutput::commit() {
     if (expected_ && inspectFile(target_) != expected_) {
         throw std::runtime_error("Destination changed after approval. Check the file and try again");
     }
+    publish();
+#ifndef _WIN32
+    if (!(access_ & 4)) {
+        std::cerr << "Warning: " << utf8(target_)
+                  << " was saved without owner read permission. Check the file permissions before use.\n";
+    }
+#endif
+}
+
+void AtomicOutput::publish() {
 #ifdef _WIN32
     if (!MoveFileExW(scratch_.c_str(), target_.c_str(), expected_ ? MOVEFILE_REPLACE_EXISTING : 0)) {
         throw ioError("Cannot publish output");

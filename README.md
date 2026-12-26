@@ -73,10 +73,11 @@ To type a password, use `HardEncDec --encrypt --password notes.txt` or
 standard input. Set an optional UTF-8 byte limit with
 `--password --max-password-bytes 128`. Exceeding it stops the operation.
 When redirecting input, specify the operation and supply two
-matching UTF-8 lines for encryption or one for decryption. Avoid putting passwords
-in command arguments. The legacy interactive input filter discarded non-ASCII
-characters. If a password typed into an older build fails, use the characters
-that the old build actually accepted.
+matching UTF-8 lines for encryption or one for decryption. Redirected input
+rejects Backspace and DEL bytes. Editing keys work only at interactive prompts.
+Avoid putting passwords in command arguments. The legacy interactive input
+filter discarded non-ASCII characters. If a password typed into an older build
+fails, use the characters that the old build actually accepted.
 
 Use `--output PATH` for an explicit destination, `--overwrite` to approve replacing
 an existing output and `--` before an input beginning with two hyphens. The
@@ -152,9 +153,11 @@ V5 always stores the modification time and owner read/write flags.
 Existing commands using `--encrypt --preserve-metadata` continue to work.
 Decryption applies the authenticated metadata automatically. Linux restores
 only private owner read/write permissions, subject to the creation mask and
-any existing destination restrictions. Windows
-restores the time at filesystem precision and retains a private access control
-list. HardEncDec does not copy ownership, executable bits or ACLs.
+any existing destination restrictions. If the resulting permissions leave the
+owner without read access, HardEncDec keeps those permissions and prints a
+warning to standard error. This also applies to new keys and encrypted files.
+Windows restores the time at filesystem precision and retains a private access
+control list. HardEncDec does not copy ownership, executable bits or ACLs.
 
 The v5 header uses version byte 5 and inserts the 8-byte big-endian payload
 size at offset 14 before the salt. The 50-byte header is authenticated. Sizes

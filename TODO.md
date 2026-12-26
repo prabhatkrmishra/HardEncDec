@@ -95,9 +95,9 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Commit the cleanup changes and tests together.
 
 ## 2 — Redirected input and output permissions
-- [ ] Reject editing bytes in redirected passwords and warn about unreadable outputs without loosening permissions.
-- [ ] Reread input and permission handling, test interactive editing and restrictive masks, and fix any issues.
-- [ ] Commit the input and permission changes with their tests.
+- [x] Reject editing bytes in redirected passwords and warn about unreadable outputs without loosening permissions.
+- [x] Reread input and permission handling, test interactive editing and restrictive masks, and fix any issues.
+- [x] Commit the input and permission changes with their tests.
 
 ## 3 — Recursive scan boundaries
 - [ ] Refuse directory links with trailing separators or dots and skip reserved dotfiles in recursive scans.
