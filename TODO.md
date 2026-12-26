@@ -86,3 +86,20 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - All nine Linux test groups passed. The ZIP and MP4 round trips matched byte for byte, including long-name conflicts. Both media integrity checks passed.
 - Ctrl+C during key derivation stopped the CLI in 41.5–55.1 ms in 12 Linux trials. The quick tests, batch argument handling and interruption tests passed under AddressSanitizer and UndefinedBehaviorSanitizer.
 - Visual Studio project XML was validated. Windows compilation and console tests remain unverified.
+
+# Fixes from the Linux edge-case tests
+
+## 1 — Cleanup after failed writes
+- [x] Handle closed output pipes and file-size limits, check progress writes and add decryption regressions.
+- [x] Reread the signal and output paths, test cleanup and destination preservation, and fix any issues.
+- [x] Commit the cleanup changes and tests together.
+
+## 2 — Redirected input and output permissions
+- [ ] Reject editing bytes in redirected passwords and warn about unreadable outputs without loosening permissions.
+- [ ] Reread input and permission handling, test interactive editing and restrictive masks, and fix any issues.
+- [ ] Commit the input and permission changes with their tests.
+
+## 3 — Recursive scan boundaries
+- [ ] Refuse directory links with trailing separators or dots and skip reserved dotfiles in recursive scans.
+- [ ] Reread traversal and filtering, test real folders and links, run the full Linux suite and media checks, fix issues and refresh the Linux build.
+- [ ] Commit the scan changes, tests and release notes together.

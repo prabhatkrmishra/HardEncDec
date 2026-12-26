@@ -437,6 +437,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     const auto derived = Clock::now();
     if (!reuse) password.clear();
     checkFiles();
+    flushOutput();
     std::optional<AtomicOutput> output;
     if (!verify) {
         checkDestination(target, needed);
@@ -469,6 +470,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     }
     const auto promptTime = Clock::now() - promptStart;
     checkFiles();
+    flushOutput();
     if (output) output->commit();
     const double processing = std::chrono::duration<double>(Clock::now() - derived - promptTime).count();
     if (!encrypt && !name.value.empty()) {
@@ -632,6 +634,7 @@ static int runBatch(Options options, const std::vector<fs::path>& inputs) {
             return processFile(options, &batch) ? 0 : 2;
         });
         if (result == 2) return 2;
+        if (!std::cout) return 1;
         // A password error affects the whole batch. Do not read a second
         // password from a redirected stream after a failed confirmation.
         if (inputClosed() || (batch.password && batch.password->value.empty())) return 1;
@@ -685,6 +688,7 @@ static int run(const std::vector<std::string>& args) {
             return 0;
         });
         status = result;
+        if (!std::cout) return 1;
         if (result == 2) continue;
         pauseForKey();
     }
@@ -737,10 +741,20 @@ int main(int argc, char* argv[]) {
     std::setlocale(LC_CTYPE, ""); // Use the terminal locale for UTF-8 cell widths.
 #endif
     const int result = guarded([&]() {
+#ifndef _WIN32
+        // Let write report EPIPE and EFBIG so errors unwind through AtomicOutput.
+        if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR || std::signal(SIGXFSZ, SIG_IGN) == SIG_ERR) {
+            throw std::runtime_error("Cannot configure output signals");
+        }
+#endif
         std::vector<std::string> args;
         for (int i = 1; i < argc; ++i) args.push_back(utf8(fs::path(argv[i])));
-        return run(args);
+        const int status = run(args);
+        if (status == 0) flushOutput();
+        return status;
     });
-    if (result == 1 && argc == 2 && argv[1][0] != '-') pauseForKey();
+    if (result == 1 && argc == 2 && argv[1][0] != '-' && std::cout) {
+        guarded([] { pauseForKey(); return 1; });
+    }
     return result;
 }

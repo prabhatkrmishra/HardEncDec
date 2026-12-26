@@ -479,6 +479,7 @@ bool inputClosed() {
 }
 
 int readImmediateKey() {
+    flushOutput();
     ConsoleInput input;
     int ch;
     do { ch = input.next(); } while (ch >= Ignore);
@@ -496,7 +497,8 @@ bool readInputLine(std::string& out, const std::string& prompt, bool masked, siz
     ConsoleInput input;
     std::optional<LineDisplay> display;
     if (isInteractive()) display.emplace(prompt, masked);
-    else std::cout << prompt << std::flush;
+    else std::cout << prompt;
+    flushOutput();
     PathCompletion completion;
     bool revealed = false;
     size_t cursor = 0;
@@ -697,6 +699,10 @@ std::string humanSize(uintmax_t bytes) {
     return out.str();
 }
 
+void flushOutput() {
+    if (!std::cout.flush()) throw std::runtime_error("Cannot write to standard output");
+}
+
 void Progress::update(std::streamsize current, std::streamsize total, const std::string& operation) {
     const auto now = Clock::now();
     if (current != total && (!interactive || now - last < std::chrono::milliseconds(150))) return;
@@ -710,6 +716,7 @@ void Progress::update(std::streamsize current, std::streamsize total, const std:
          << std::fixed << std::setprecision(1) << rate / 1e6 << " MB/s";
     if (rate && current != total) line << " | ETA " << (total - current) / rate << " s";
     if (interactive) std::cout << "\r\033[2K";
-    std::cout << line.str() << std::flush;
-    if (current == total) std::cout << std::endl;
+    std::cout << line.str();
+    if (current == total) std::cout << '\n';
+    flushOutput();
 }

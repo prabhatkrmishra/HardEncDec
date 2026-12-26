@@ -42,6 +42,7 @@ bool inputClosed();
 struct Cancelled {};
 void checkCancelled();
 void checkDerivationCancelled();
+void flushOutput();
 std::string humanSize(uintmax_t bytes);
 class Progress {
     using Clock = std::chrono::steady_clock;

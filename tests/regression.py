@@ -17,6 +17,11 @@ V4 = bytes.fromhex(
     '48415244454e430405f5e100000aa20bfce3d19444b44e5b0f370490dfe4'
     '4d684df09557feb0f8561fe75ca5635ecbfeadbf1bc94611c480ad5bfcd2'
     '20a5d24ccf4c4ff7ad0394be5e756a79fb3131003f5dc0')
+# Created by 5.0.0 at 863ec5e with TEST_KEY and the bytes b'v5 cleanup test\n'.
+V5 = bytes.fromhex(
+    '48415244454e430505f5e100000600000000000000107928c834331713fab85e'
+    '8763dc18e0e8f45447dafd7f23a45a925132bd1886286544f238e2c3e6d0874a'
+    '74c43c08de100c45d2a80ef5cf302c6dab29769bb3dbf5debbe1062f27161fdcbb5424d927')
 TEST_KEY = b'disposable-test-password'
 KEY = ['--key-file', 'test.key']
 BLOCK = 512 * 1024
@@ -353,19 +358,50 @@ class Failures(Case):
                 self.assertEqual(target.read_bytes(), b'keep this')
                 self.assertFalse((self.root / 'changed.enc').exists())
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux output signals')
+    def test_closed_progress_pipe(self):
+        target = self.root / 'existing'
+        target.write_bytes(b'keep')
+        for data in (V4, V5):
+            (self.root / 'source').write_bytes(data)
+            with self.subTest(version=data[7]), subprocess.Popen(
+                    [EXE, '--decrypt', *KEY, '--overwrite', '--output', target, 'source'],
+                    cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE) as proc:
+                try:
+                    for line in proc.stdout:
+                        if b'Deriving key' in line:
+                            break
+                    else:
+                        self.fail('Derivation did not start')
+                    proc.stdout.close()
+                    self.assertEqual(proc.wait(timeout=420), 1)
+                    self.assertIn(b'Cannot write to standard output', proc.stderr.read())
+                    self.assertEqual(target.read_bytes(), b'keep')
+                    self.assert_clean()
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux resource limits')
     def test_write_failure(self):
         import resource
         import signal
         def limit_file_size():
-            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
             resource.setrlimit(resource.RLIMIT_FSIZE, (10, 10))
-        (self.root / 'data').write_bytes(b'example')
-        result = subprocess.run([EXE, '--encrypt', *KEY, 'data'], cwd=self.root,
-                                capture_output=True, preexec_fn=limit_file_size, timeout=420)
-        self.assertEqual(result.returncode, 1, result)
-        self.assertIn(b'Write failed', result.stderr)
-        self.assertFalse((self.root / 'data.enc').exists())
+        target = self.root / 'existing'
+        target.write_bytes(b'keep')
+        for op, data in [('--encrypt', b'example'), ('--decrypt', V5)]:
+            with self.subTest(operation=op):
+                (self.root / 'data').write_bytes(data)
+                result = subprocess.run([EXE, op, *KEY, '--overwrite', '--output', target, 'data'],
+                                        cwd=self.root, capture_output=True,
+                                        preexec_fn=limit_file_size, timeout=420)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn(b'Write failed', result.stderr)
+                self.assertEqual(target.read_bytes(), b'keep')
+                self.assert_clean()
 
 
 class Changes(Case):

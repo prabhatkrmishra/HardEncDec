@@ -189,6 +189,10 @@ A wrong password or damaged file leaves the destination unchanged. During key
 derivation, Ctrl+C exits the CLI with status 2, including when launched from the
 menu. It stops the OpenSSL worker before any scratch file is created. During
 streaming, Ctrl+C cancels the operation and removes its scratch file.
+On Linux, a closed progress pipe or a file-size limit produces a write error.
+If the error occurs before publication, the CLI removes its scratch file and
+leaves the destination unchanged. A failed summary after publication cannot
+undo a completed write.
 An unhandled stop such as a power failure can leave a scratch file containing
 sensitive data, including unverified plaintext.
 HardEncDec warns about existing scratch files before writing.

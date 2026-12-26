@@ -58,7 +58,8 @@ Cipher::Cipher(const format::Header& header, const SecureString& password, bool 
         throw std::runtime_error("[ERROR] Failed to create cipher context");
     }
 
-    std::cout << "Deriving key..." << std::endl;
+    std::cout << "Deriving key...\n";
+    flushOutput();
     const bool display = isInteractive();
     const auto start = std::chrono::steady_clock::now();
     auto nextUpdate = start + std::chrono::seconds(1);
