@@ -15,7 +15,7 @@
 #include <filesystem>
 
 #include "EncDecUtils.h"
-#include <ranges>
+#include "FileFormat.h"
 #include <algorithm>
 
 // Zeroes itself on destruction, so the derived key and plaintext chunks do not
@@ -101,12 +101,12 @@ static void handleOpenSSLError(const std::string& operation) {
     throw std::runtime_error(operation + " failed: " + std::string(errorBuf));
 }
 
-static SecretBuffer deriveKey(const SecureString& password, const std::vector<unsigned char>& salt) {
+static SecretBuffer deriveKey(const SecureString& password, const format::Header& header) {
     SecretBuffer key(AES_KEYLEN);
 
     if (!PKCS5_PBKDF2_HMAC(password.c_str(), static_cast<int>(password.size()),
-        salt.data(), static_cast<int>(salt.size()),
-        PBKDF2_ITERATIONS, EVP_sha256(),
+        header.salt(), SALT_SIZE,
+        header.legacy() ? 100000000 : PBKDF2_ITERATIONS, EVP_sha256(),
         static_cast<int>(key.size()), key.data())) {
         handleOpenSSLError("Key derivation");
     }
@@ -154,8 +154,7 @@ static bool getPassword(const std::string& operation, SecureString& password) {
 }
 
 static std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>
-createCipherContext(const EVP_CIPHER* cipher, const unsigned char* key,
-    const unsigned char* iv, int encrypt) {
+createCipherContext(const format::Header& header, const SecureString& password, int encrypt) {
     std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>
         ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
 
@@ -163,10 +162,16 @@ createCipherContext(const EVP_CIPHER* cipher, const unsigned char* key,
         throw std::runtime_error("[ERROR] Failed to create cipher context");
     }
 
-    if (!EVP_CipherInit_ex(ctx.get(), cipher, nullptr, key, iv, encrypt)) {
+    SecretBuffer key = deriveKey(password, header);
+    if (!EVP_CipherInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, key.data(), header.iv(), encrypt)) {
         handleOpenSSLError("Cipher initialization");
     }
 
+    int len;
+    if (!header.legacy() && !EVP_CipherUpdate(ctx.get(), nullptr, &len,
+        header.bytes.data(), static_cast<int>(header.bytes.size()))) {
+        handleOpenSSLError("Header authentication");
+    }
     return ctx;
 }
 
@@ -260,51 +265,25 @@ private:
     bool committed_ = false;
 };
 
-static void aesEncryptFile(const std::string& inputFilename, const std::string& outputFilename, const SecureString& password) {
-    if (!fileExists(inputFilename)) {
-        throw std::runtime_error("[ERROR] Input file does not exist: " + inputFilename);
-    }
-
-    std::ifstream inputFile(inputFilename, std::ios::binary);
-    if (!inputFile) {
-        throw std::runtime_error("[ERROR] Could not open input file: " + inputFilename);
-    }
-
-    // Get file size for progress reporting
-    inputFile.seekg(0, std::ios::end);
-    std::streamsize fileSize = inputFile.tellg();
-    inputFile.seekg(0, std::ios::beg);
-    if (fileSize < 0) {
-        throw std::runtime_error("[ERROR] Could not determine size of input file: " + inputFilename);
-    }
-
+static void aesEncryptFile(std::ifstream& inputFile, std::streamsize fileSize,
+    const std::string& outputFilename, const SecureString& password, const std::string& basename) {
+    const auto header = format::create(basename.size());
     AtomicOutput output(outputFilename);
     std::ofstream& outputFile = output.stream();
-
-    // Write file version
-    outputFile.write(reinterpret_cast<const char*>(&FILE_VERSION), sizeof(FILE_VERSION));
-
-    // Generate salt and IV
-    std::vector<unsigned char> salt(SALT_SIZE);
-    std::vector<unsigned char> iv(AES_IVLEN);
-
-    if (RAND_bytes(salt.data(), SALT_SIZE) != 1 || RAND_bytes(iv.data(), AES_IVLEN) != 1) {
-        throw std::runtime_error("[ERROR] Random number generation failed");
-    }
-
-    outputFile.write(reinterpret_cast<const char*>(salt.data()), SALT_SIZE);
-    outputFile.write(reinterpret_cast<const char*>(iv.data()), AES_IVLEN);
-
-    // Derive key from password
-    SecretBuffer key = deriveKey(password, salt);
-
-    // Initialize encryption context
-    auto ctx = createCipherContext(EVP_aes_256_gcm(), key.data(), iv.data(), 1);
+    outputFile.write(reinterpret_cast<const char*>(header.bytes.data()), header.bytes.size());
+    auto ctx = createCipherContext(header, password, 1);
 
     SecretBuffer buffer(BUFFER_SIZE);
     SecretBuffer encryptedBuffer(BUFFER_SIZE + EVP_MAX_BLOCK_LENGTH);
     std::streamsize totalRead = 0;
     int len;
+
+    // The basename shares the encrypted payload and tag with the file data.
+    if (!EVP_CipherUpdate(ctx.get(), encryptedBuffer.data(), &len,
+        reinterpret_cast<const unsigned char*>(basename.data()), static_cast<int>(basename.size()))) {
+        handleOpenSSLError("Filename encryption");
+    }
+    outputFile.write(reinterpret_cast<const char*>(encryptedBuffer.data()), len);
 
     // Encrypt file data
     std::cout << "\n";
@@ -337,68 +316,12 @@ static void aesEncryptFile(const std::string& inputFilename, const std::string& 
     std::cout << "\n[DONE] Encryption successful!\n[DONE] File saved as: " << outputFilename << std::endl;
 }
 
-static void aesDecryptFile(const std::string& inputFilename, const std::string& outputFilename, const SecureString& password) {
-    std::ifstream inputFile(inputFilename, std::ios::binary);
-    if (!inputFile) {
-        throw std::runtime_error("[ERROR] Could not open input file: " + inputFilename);
-    }
-
-    // Read and validate version
-    uint8_t fileVersion;
-    inputFile.read(reinterpret_cast<char*>(&fileVersion), sizeof(fileVersion));
-    if (!inputFile) {
-        throw std::runtime_error("[ERROR] Failed to read file version");
-    }
-
-    // Only the current format is readable. Files from older releases cannot be
-    // decrypted because the header does not record the PBKDF2 iteration count
-    // that derived their key.
-    if (fileVersion != FILE_VERSION) {
-        explainUnsupportedVersion(fileVersion);
-        throw std::runtime_error("[ERROR] Cannot decrypt " + inputFilename);
-    }
-
-    // Read salt
-    std::vector<unsigned char> salt(SALT_SIZE);
-    inputFile.read(reinterpret_cast<char*>(salt.data()), SALT_SIZE);
-    if (inputFile.gcount() != SALT_SIZE) {
-        throw std::runtime_error("[ERROR] Failed to read salt: expected " +
-            std::to_string(SALT_SIZE) + " bytes, got " +
-            std::to_string(inputFile.gcount()));
-    }
-
-    // Read IV
-    std::vector<unsigned char> iv(AES_IVLEN);
-    inputFile.read(reinterpret_cast<char*>(iv.data()), AES_IVLEN);
-    if (inputFile.gcount() != AES_IVLEN) {
-        throw std::runtime_error("[ERROR] Failed to read IV: expected " +
-            std::to_string(AES_IVLEN) + " bytes, got " +
-            std::to_string(inputFile.gcount()));
-    }
-
-    // Get file size
-    inputFile.seekg(0, std::ios::end);
-    std::streamsize fileSize = inputFile.tellg();
-    if (fileSize < 0) {
-        throw std::runtime_error("[ERROR] Could not determine size of input file: " + inputFilename);
-    }
-
-    // Calculate ciphertext size (excluding header and tag)
-    std::streamsize headerSize = sizeof(fileVersion) + SALT_SIZE + AES_IVLEN + TAG_SIZE;
-    if (fileSize < headerSize) {
-        throw std::runtime_error("[ERROR] File too small to be a valid encrypted file");
-    }
-
-    std::streamsize ciphertextSize = fileSize - headerSize;
-
-    // Seek back to start of ciphertext
-    inputFile.seekg(sizeof(fileVersion) + SALT_SIZE + AES_IVLEN, std::ios::beg);
-
-    // Derive key from password
-    SecretBuffer key = deriveKey(password, salt);
-
-    // Initialize decryption context
-    auto ctx = createCipherContext(EVP_aes_256_gcm(), key.data(), iv.data(), 0);
+static void aesDecryptFile(std::ifstream& inputFile, std::streamsize fileSize,
+    const std::string& outputFilename, const SecureString& password, const format::Header& header) {
+    const auto payloadSize = fileSize - static_cast<std::streamsize>(
+        header.bytes.size() + header.nameLength + TAG_SIZE);
+    std::streamsize ciphertextSize = payloadSize;
+    auto ctx = createCipherContext(header, password, 0);
 
     AtomicOutput output(outputFilename);
     std::ofstream& outputFile = output.stream();
@@ -407,6 +330,15 @@ static void aesDecryptFile(const std::string& inputFilename, const std::string& 
     SecretBuffer decryptedBuffer(BUFFER_SIZE + EVP_MAX_BLOCK_LENGTH);
     std::streamsize totalRead = 0;
     int len;
+
+    SecretBuffer name(header.nameLength + EVP_MAX_BLOCK_LENGTH);
+    if (header.nameLength) {
+        format::readExact(inputFile, buffer.data(), header.nameLength);
+        if (!EVP_CipherUpdate(ctx.get(), name.data(), &len, buffer.data(),
+            static_cast<int>(header.nameLength)) || len != static_cast<int>(header.nameLength)) {
+            throw std::runtime_error("Failed to decrypt filename");
+        }
+    }
 
     // Read and decrypt file data in chunks
     std::cout << "\n";
@@ -429,7 +361,7 @@ static void aesDecryptFile(const std::string& inputFilename, const std::string& 
 
         totalRead += bytesRead;
         ciphertextSize -= bytesRead;
-        showProgress(totalRead, fileSize - headerSize, "Decryption");
+        showProgress(totalRead, payloadSize, "Decryption");
     }
 
     // Read authentication tag (the last TAG_SIZE bytes of the file)
@@ -461,6 +393,14 @@ static void aesDecryptFile(const std::string& inputFilename, const std::string& 
     // legitimately empty file rather than a failed decryption.
     const std::uintmax_t decryptedSize = output.commit();
 
+    // Display only after authentication. Never use the stored name as a path.
+    if (header.nameLength) {
+        std::cout << "\nOriginal filename: ";
+        for (size_t i = 0; i < header.nameLength; ++i) {
+            const unsigned char c = name.data()[i];
+            std::cout << (c < 32 || c == 127 ? '?' : static_cast<char>(c));
+        }
+    }
     std::cout << "\n[DONE] Decryption successful!\n[DONE] File saved as: " << outputFilename
         << " (" << decryptedSize << " bytes)" << std::endl;
 }
@@ -526,25 +466,29 @@ static void pauseForKey() {
     readImmediateKey();
 }
 
-static void processFile(const std::string& filename) {
-    const bool encrypt = !isEncryptedFile(filename);
-
-    // A file whose header already reads as encrypted should not be encrypted a second
-    // time just because it was renamed. Encryption is not reversible on its own, so
-    // doing it anyway quietly buries the original.
-    if (encrypt && isValidEncryptedFile(filename)) {
-        std::cout << "This file is already encrypted but does not end in .enc." << std::endl;
-        std::cout << "Rename it to end in .enc and run this again to decrypt it." << std::endl;
-        pauseForKey();
-        return;
-    }
-
-    std::string operation = encrypt ? "Encryption" : "Decryption";
-    std::string outputFilename = getOutputFilename(filename, encrypt);
+static void processFile(const std::string& filename, Operation operation = Operation::Ask) {
+    std::ifstream input(filename, std::ios::binary | std::ios::ate);
+    if (!input) throw std::runtime_error("Cannot open input: " + filename);
+    const std::streamsize size = input.tellg();
+    if (size < 0 || !input.seekg(0)) throw std::runtime_error("Cannot seek input: " + filename);
+    const bool encryptedHint = format::looksEncrypted(input, size);
 
     showHeader();
     std::cout << "=> [INPUT FILE]: " << filename << std::endl;
-    std::cout << "=> [OPERATION]: " << operation << std::endl;
+    if (operation == Operation::Ask) operation = chooseOperation(encryptedHint);
+    if (operation == Operation::Cancel) return;
+
+    format::Header header;
+    if (operation == Operation::Decrypt) {
+        header = format::read(input, size);
+    } else if (encryptedHint) {
+        std::cerr << "Warning: this file may already be encrypted.\n";
+    }
+
+    const bool encrypt = operation == Operation::Encrypt;
+    const std::string label = encrypt ? "Encryption" : "Decryption";
+    std::string outputFilename = getOutputFilename(filename, operation);
+    std::cout << "=> [OPERATION]: " << label << std::endl;
     std::cout << "=> [OUTPUT FILE]: " << outputFilename << std::endl;
     std::cout << std::endl;
 
@@ -563,7 +507,7 @@ static void processFile(const std::string& filename) {
     SecureString password;
 
     if (passwordSource == "p" || passwordSource == "password") {
-        if (!getPassword(operation, password)) {
+        if (!getPassword(label, password)) {
             std::cout << "=> Operation cancelled." << std::endl;
             return;
         }
@@ -583,7 +527,7 @@ static void processFile(const std::string& filename) {
     }
     else {
         std::cout << "Invalid choice. Using password mode." << std::endl;
-        if (!getPassword(operation, password)) {
+        if (!getPassword(label, password)) {
             std::cout << "=> Operation cancelled." << std::endl;
             return;
         }
@@ -596,10 +540,10 @@ static void processFile(const std::string& filename) {
 
     try {
         if (encrypt) {
-            aesEncryptFile(filename, outputFilename, password);
+            aesEncryptFile(input, size, outputFilename, password, std::filesystem::path(filename).filename().string());
         }
         else {
-            aesDecryptFile(filename, outputFilename, password);
+            aesDecryptFile(input, size, outputFilename, password, header);
         }
     }
     catch (const std::exception& e) {
@@ -613,10 +557,24 @@ int main(int argc, char* argv[]) {
     try {
         // If file is dropped on executable or provided as argument
         if (argc > 1) {
-            std::string filename = argv[1];
+            Operation operation = Operation::Ask;
+            int index = 1;
+            const std::string first = argv[index];
+            if (first == "--decrypt" || first == "--encrypt") {
+                operation = first == "--decrypt" ? Operation::Decrypt : Operation::Encrypt;
+                ++index;
+            }
+            if (index < argc && std::string(argv[index]) == "--") ++index;
+            else if (index < argc && std::string(argv[index]).starts_with("--")) {
+                throw std::runtime_error("Unexpected option: " + std::string(argv[index]));
+            }
+            if (argc - index != 1) {
+                throw std::runtime_error("Usage: HardEncDec [--encrypt|--decrypt] [--] FILE");
+            }
+            std::string filename = argv[index];
             if (fileExists(filename)) {
                 // processFile pauses before returning.
-                processFile(filename);
+                processFile(filename, operation);
                 return 0;
             }
             reportUnusableInput(filename);
@@ -655,6 +613,7 @@ int main(int argc, char* argv[]) {
             }
             catch (const std::exception& ex) {
                 std::cerr << "Error: " << ex.what() << std::endl;
+                pauseForKey();
             }
 
             option = showMenu();

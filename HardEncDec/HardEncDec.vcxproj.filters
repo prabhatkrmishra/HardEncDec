@@ -26,5 +26,8 @@
     <ClInclude Include="EncDecUtils.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="FileFormat.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

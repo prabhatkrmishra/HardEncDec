@@ -104,46 +104,23 @@ bool fileExists(const std::string& filename) {
     return std::filesystem::is_regular_file(filename, ec);
 }
 
-
-
-// Smallest file that can be a valid encrypted file: version + salt + iv + tag.
-static const std::streamsize MIN_ENCRYPTED_SIZE = sizeof(uint8_t) + SALT_SIZE + AES_IVLEN + TAG_SIZE;
-
-// Reads the leading version byte, or -1 if the file is missing or too short.
-static int readFileVersion(const std::string& filename) {
-    std::ifstream file(filename, std::ios::binary | std::ios::ate);
-    if (!file) return -1;
-
-    std::streamsize size = file.tellg();
-    if (size < MIN_ENCRYPTED_SIZE) return -1;
-
-    file.seekg(0, std::ios::beg);
-    uint8_t version = 0;
-    file.read(reinterpret_cast<char*>(&version), sizeof(version));
-    if (file.gcount() != static_cast<std::streamsize>(sizeof(version))) return -1;
-    return static_cast<int>(version);
-}
-
-bool isValidEncryptedFile(const std::string& filename) {
-    return readFileVersion(filename) == FILE_VERSION;
-}
-
-// Only the current format is readable. Files from older releases cannot be decrypted
-// because the header does not record the PBKDF2 iteration count that derived the key.
-void explainUnsupportedVersion(int version) {
-    std::cout << "Unsupported file version: " << version
-        << " (supported version: " << static_cast<int>(FILE_VERSION) << ")" << std::endl;
-    if (version > 0 && version < FILE_VERSION) {
-        std::cout << "Please use the older release V" << version
-            << ".0 of this tool to decrypt it." << std::endl;
+Operation chooseOperation(bool looksEncrypted) {
+    if (looksEncrypted) {
+        std::cout << "This file resembles a HardEncDec encrypted file.\n";
     }
-    else {
-        std::cout << "This does not look like a file encrypted by this tool." << std::endl;
+    for (;;) {
+        std::cout << "Encrypt, decrypt or cancel? "
+                  << (looksEncrypted ? "[e/D/c]: " : "[E/d/c]: ") << std::flush;
+        int ch = readImmediateKey();
+        std::cout << '\n';
+        switch (ch) {
+        case '\r': return looksEncrypted ? Operation::Decrypt : Operation::Encrypt;
+        case 'e': case 'E': return Operation::Encrypt;
+        case 'd': case 'D': return Operation::Decrypt;
+        case 'c': case 'C': case -1: return Operation::Cancel;
+        default: std::cout << "Choose e, d, c or press Enter for the default.\n";
+        }
     }
-}
-
-bool isEncryptedFile(const std::string& filename) {
-    return filename.size() > 4 && toLower(filename).substr(filename.size() - 4) == ".enc";
 }
 
 // Returns the next keystroke, or -1 for "no character": end of input, or an extended
@@ -274,26 +251,18 @@ bool askOverwrite(const std::string& filename) {
     }
 }
 
-std::string toLower(const std::string& str) {
-    std::string result = str;
-    std::transform(result.begin(), result.end(), result.begin(),
-        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return result;
-}
+std::string getOutputFilename(const std::string& inputFilename, Operation operation) {
+    if (operation == Operation::Encrypt) return inputFilename + ".enc";
 
-std::string getOutputFilename(const std::string& inputFilename, bool encrypt) {
-    if (encrypt) {
-        return inputFilename + ".enc";
+    // Strip only a suffix on the basename. A literal ".enc" has no stem to restore.
+    std::filesystem::path path(inputFilename);
+    std::string extension = path.extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (extension == ".enc" && path.stem() != "." && path.stem() != "..") {
+        return path.replace_extension().string();
     }
-    else {
-        if (isEncryptedFile(inputFilename)) {
-            std::string stripped = inputFilename.substr(0, inputFilename.size() - 4);
-            if (!stripped.empty()) {
-                return stripped;
-            }
-        }
-        return inputFilename + ".decrypted";
-    }
+    return inputFilename + ".decrypted";
 }
 
 void showProgress(std::streamsize current, std::streamsize total, const std::string& operation) {
