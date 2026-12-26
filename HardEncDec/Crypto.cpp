@@ -28,6 +28,15 @@ public:
     SecretBuffer& operator=(const SecretBuffer&) = delete;
 
     SecretBuffer(SecretBuffer&& other) noexcept : data_(std::move(other.data_)) {}
+    SecretBuffer& operator=(SecretBuffer&& other) noexcept {
+        if (this != &other) {
+            if (!data_.empty()) {
+                OPENSSL_cleanse(data_.data(), data_.size());
+            }
+            data_ = std::move(other.data_);
+        }
+        return *this;
+    }
 
 private:
     std::vector<unsigned char> data_;
