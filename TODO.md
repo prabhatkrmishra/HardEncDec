@@ -20,6 +20,8 @@
 
 ## Phase 4 — Testing and release
 
-- [ ] Add v3 and v4 regression tests, cross-platform build and CI support, and update documentation.
-- [ ] Reread changes, run release checks, fix issues and record platform limits.
-- [ ] Commit the implementation and fixes together.
+- [x] Add v3 and v4 regression tests, CMake and Linux CI support, and update documentation.
+- [x] Reread changes, run release checks, fix issues and record platform limits.
+- [x] Commit the implementation and fixes together.
+
+All six Linux test groups passed. The x64 cross-build ran key generation, v3 recovery and bidirectional v4 checks under Wine. Native Visual Studio Community and Explorer checks remain with the Windows build.

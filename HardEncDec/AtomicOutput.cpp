@@ -4,9 +4,10 @@
 #include <system_error>
 #include <utility>
 #ifdef _WIN32
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
-#include <sddl.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -20,6 +21,35 @@ namespace fs = std::filesystem;
 #ifdef _WIN32
 static std::system_error ioError(const char* what) {
     return std::system_error(GetLastError(), std::system_category(), what);
+}
+
+// Bind access to the actual process user, even when the default owner is a group.
+static HANDLE createPrivateFile(const fs::path& path) {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        throw ioError("Cannot open user token");
+    }
+    alignas(TOKEN_USER) unsigned char storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD length;
+    if (!GetTokenInformation(token, TokenUser, storage, sizeof(storage), &length)) {
+        auto error = ioError("Cannot identify current user");
+        CloseHandle(token);
+        throw error;
+    }
+    CloseHandle(token);
+    PSID user = reinterpret_cast<TOKEN_USER*>(storage)->User.Sid;
+    alignas(ACL) unsigned char buffer[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE];
+    auto acl = reinterpret_cast<PACL>(buffer);
+    SECURITY_DESCRIPTOR descriptor;
+    if (!InitializeAcl(acl, sizeof(buffer), ACL_REVISION) ||
+        !AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, user) ||
+        !InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
+        !SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE) ||
+        !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+        throw ioError("Cannot create private file permissions");
+    }
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), &descriptor, FALSE};
+    return CreateFileW(path.c_str(), GENERIC_WRITE, 0, &security, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 }
 
 static std::int64_t ticks(FILETIME value) {
@@ -84,19 +114,9 @@ AtomicOutput::AtomicOutput(const fs::path& target, std::optional<FileState> expe
         }
         scratch_ = target.parent_path() / (name + ".hedtmp");
 #ifdef _WIN32
-        // Protected DACL with full control for the owner only.
-        PSECURITY_DESCRIPTOR descriptor = nullptr;
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr)) {
-            throw ioError("Cannot create private file permissions");
-        }
-        SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
-        handle_ = CreateFileW(scratch_.c_str(), GENERIC_WRITE, 0, &security, CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL, nullptr);
-        auto error = GetLastError();
-        LocalFree(descriptor);
+        handle_ = createPrivateFile(scratch_);
         if (handle_ != INVALID_HANDLE_VALUE) return;
-        if (error != ERROR_FILE_EXISTS) throw std::system_error(error, std::system_category(), "Cannot create scratch file");
+        if (GetLastError() != ERROR_FILE_EXISTS) throw ioError("Cannot create scratch file");
 #else
         fd_ = ::open(scratch_.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd_ >= 0) {

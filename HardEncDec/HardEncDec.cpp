@@ -458,7 +458,9 @@ static int run(const std::vector<std::string>& args) {
 }
 
 #ifdef _WIN32
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 struct ConsoleOutput {
     UINT codePage = GetConsoleOutputCP();
