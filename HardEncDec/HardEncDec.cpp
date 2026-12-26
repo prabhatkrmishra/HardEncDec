@@ -1,10 +1,18 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "Crypto.h"
 #include "AtomicOutput.h"
 #include "Version.h"
 #include <climits>
+#include <cctype>
 #include <charconv>
 #include <iomanip>
 #include <sstream>
+#include <set>
 #include <atomic>
 #include <csignal>
 #include <clocale>
@@ -82,26 +90,28 @@ struct Options {
     Operation operation = Operation::Ask;
     fs::path input, output, key;
     bool password = false, overwrite = false, generate = false, restore = false;
+    bool recursive = false, unique = false, preserve = false;
     size_t limit = 0;
 };
 
 static void usage() {
     std::cout << "HardEncDec " << APP_VERSION << "\n"
         "  HardEncDec [--encrypt|--decrypt|--verify|--info] [--output PATH] [--key-file PATH|--password]\n"
-        "             [--overwrite] [--restore-name] [--max-password-bytes N] [--] FILE\n"
+        "             [--overwrite|--unique] [--restore-name] [--max-password-bytes N]\n"
+        "             [--preserve-metadata] [--recursive] [--] FILE ...\n"
         "  HardEncDec --generate-key [--output PATH]\n"
         "  HardEncDec --version | --help\n"
         "With no arguments, open the menu. Passwords are read from standard input.\n";
 }
 
-static Options parseOptions(const std::vector<std::string>& args) {
+static Options parseOptions(const std::vector<std::string>& args, std::vector<fs::path>& inputs) {
     Options options;
     bool literal = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const auto& arg = args[i];
         if (literal || !arg.starts_with("--")) {
-            if (!options.input.empty() || arg.empty()) throw std::runtime_error("Expected one input file");
-            options.input = nativePath(arg);
+            if (arg.empty()) throw std::runtime_error("Empty input path");
+            inputs.push_back(nativePath(arg));
         } else if (arg == "--") {
             literal = true;
         } else if (arg == "--encrypt" || arg == "--decrypt" || arg == "--verify" || arg == "--info") {
@@ -125,10 +135,22 @@ static Options parseOptions(const std::vector<std::string>& args) {
                 throw std::runtime_error("Password limit must be a positive byte count up to INT_MAX");
             }
         } else if (arg == "--restore-name") options.restore = true;
+        else if (arg == "--unique") options.unique = true;
+        else if (arg == "--recursive") options.recursive = true;
+        else if (arg == "--preserve-metadata") options.preserve = true;
         else if (arg == "--generate-key") options.generate = true;
         else if (arg == "--password") options.password = true;
         else if (arg == "--overwrite") options.overwrite = true;
         else throw std::runtime_error("Unknown option: " + arg);
+    }
+    if (options.unique && (options.overwrite || options.operation == Operation::Verify || options.operation == Operation::Info)) {
+        throw std::runtime_error("--unique needs a writable destination and conflicts with --overwrite");
+    }
+    if (options.preserve && options.operation != Operation::Encrypt) {
+        throw std::runtime_error("Use --preserve-metadata with --encrypt to write V5");
+    }
+    if (options.recursive && options.operation == Operation::Ask) {
+        throw std::runtime_error("Choose an explicit operation with --recursive");
     }
     if (options.restore && (options.operation != Operation::Decrypt || !options.output.empty() || options.overwrite)) {
         throw std::runtime_error("--restore-name requires --decrypt without --output or --overwrite");
@@ -138,14 +160,15 @@ static Options parseOptions(const std::vector<std::string>& args) {
     }
     if (options.generate) {
         if (options.overwrite || options.password || !options.key.empty() ||
-            !options.input.empty() || options.operation != Operation::Ask) {
+            !inputs.empty() || options.unique || options.operation != Operation::Ask) {
             throw std::runtime_error("Only --output can accompany --generate-key");
         }
     } else {
         if (!isInteractive() && options.password && options.operation == Operation::Ask) {
             throw std::runtime_error("Specify --encrypt or --decrypt with redirected --password input");
         }
-        if (options.input.empty()) throw std::runtime_error("Missing input file. See --help");
+        if (inputs.empty()) throw std::runtime_error("Missing input file. See --help");
+        options.input = inputs.front();
         if (options.password && !options.key.empty()) throw std::runtime_error("Choose one password source");
     }
     if ((options.operation == Operation::Info || options.operation == Operation::Verify)
@@ -238,7 +261,24 @@ static void summarize(const std::string& operation, uintmax_t size, double deriv
     std::cout << report.str() << std::flush;
 }
 
-static bool processFile(Options options) {
+static fs::path availablePath(const fs::path& path) {
+    auto candidate = path;
+    for (unsigned n = 1; n <= 100000; ++n) {
+        if (fs::symlink_status(candidate).type() == fs::file_type::not_found) return candidate;
+        auto leaf = path.stem();
+        leaf += " (" + std::to_string(n) + ")";
+        leaf += path.extension();
+        candidate = path.parent_path() / leaf;
+    }
+    throw std::runtime_error("Cannot find an unused filename");
+}
+
+struct BatchSession {
+    std::optional<FileState> key;
+    std::optional<SecureString> password;
+};
+
+static bool processFile(Options options, BatchSession* batch = nullptr) {
     const auto& filename = options.input;
     const auto initial = inspectFile(filename, true);
     if (!initial) throw std::runtime_error("File not found: " + utf8(filename));
@@ -263,15 +303,16 @@ static bool processFile(Options options) {
         if (encryptedHint) std::cerr << "Warning: this file may already be encrypted.\n";
         name.value = utf8(filename.filename());
     }
-    auto header = encrypt ? format::create(name.value.size()) : format::read(input, size);
-    const auto overhead = static_cast<std::streamsize>(header.bytes.size() + header.nameLength + TAG_SIZE);
+    auto header = encrypt ? format::create(name.value.size(), options.preserve, size) : format::read(input, size);
+    const auto overhead = header.overhead();
     const auto payloadSize = encrypt ? size : size - overhead;
-    const int version = header.legacy() ? 3 : FILE_VERSION;
+    const int version = header.version();
     if (operation == Operation::Info) {
         std::cout << "Unverified header | HardEncDec v" << version << "\n"
                   << "AES-256-GCM | PBKDF2-HMAC-SHA256 | " << PBKDF2_ITERATIONS << " iterations\n"
                   << "File size: " << size << " bytes\nPayload: " << payloadSize
                   << " bytes\nEncrypted filename: " << header.nameLength << " bytes\n"
+                  << "Encrypted timestamp and permissions: " << (header.metadata() ? "yes" : "no") << "\n"
                   << "Use --verify to authenticate the file.\n";
         return true;
     }
@@ -279,6 +320,7 @@ static bool processFile(Options options) {
     std::cout << label << " (v" << version << ")\n";
     auto& target = options.output;
     bool offerName = isInteractive() && operation == Operation::Decrypt && target.empty()
+        && (!batch || options.operation == Operation::Ask)
         && !options.overwrite && header.nameLength && !options.restore;
     if (options.restore && !header.nameLength) throw std::runtime_error("V3 has no original filename");
     std::optional<FileState> expected, keyState;
@@ -292,8 +334,10 @@ static bool processFile(Options options) {
                 if (!path.empty()) { options.output = nativePath(path); offerName = false; }
             }
         }
+        if (options.unique && !options.restore) target = availablePath(target);
         if (!options.restore) std::cout << "Output: " << utf8(target) << std::endl;
         if (!options.restore) expected = inspectFile(target);
+        if (expected && options.unique) throw std::runtime_error("Output appeared during selection");
         if (expected && fs::equivalent(filename, target)) {
             throw std::runtime_error("Destination refers to the input file");
         }
@@ -308,14 +352,27 @@ static bool processFile(Options options) {
     }
 
     if (!chooseCredentials(options)) return false;
-    SecureString password;
+    SecureString local;
+    const bool reuse = batch && options.password && options.operation != Operation::Ask;
+    if (reuse && !batch->password) batch->password.emplace();
+    SecureString& password = reuse ? *batch->password : local;
     if (options.password) {
-        if (isInteractive()) std::cout << "Ctrl+R toggles password visibility. Esc cancels.\n";
-        if (!getPassword(label, password, encrypt, options.limit)) return false;
+        if (password.value.empty()) {
+            if (isInteractive()) std::cout << "Ctrl+R toggles password visibility. Esc cancels.\n";
+            // Never reuse a partial or unconfirmed password on the next file.
+            if (!getPassword(label, local, encrypt, options.limit)) return false;
+            if (reuse) {
+                password.value = local.value;
+                local.clear();
+            }
+        }
     } else {
         std::cout << "Key file: " << utf8(fs::absolute(options.key)) << std::endl;
         keyState = inspectFile(options.key, true);
         if (!keyState) throw std::runtime_error("Key file not found: " + utf8(options.key));
+        if (batch && batch->key && batch->key != keyState) {
+            throw std::runtime_error("Batch key changed while selecting input");
+        }
         if (encrypt && fs::equivalent(options.key, filename)) {
             throw std::runtime_error("Cannot encrypt the active key file");
         }
@@ -341,14 +398,14 @@ static bool processFile(Options options) {
     const auto start = Clock::now();
     Cipher cipher(header, password, encrypt);
     const auto derived = Clock::now();
-    password.clear();
+    if (!reuse) password.clear();
     checkFiles();
     std::optional<AtomicOutput> output;
     if (!verify) {
         requireSpace(target, needed);
         output.emplace(target, expected);
     }
-    cipher.process(input, payloadSize, output ? &*output : nullptr, name, label);
+    cipher.process(input, payloadSize, output ? &*output : nullptr, name, label, *initial);
     if (input.peek() != EOF || !input.eof() || input.bad()) {
         throw std::runtime_error("Input changed or could not be read completely");
     }
@@ -358,7 +415,8 @@ static bool processFile(Options options) {
         if (!safeBasename(name.value)) {
             if (options.restore) throw std::runtime_error("Unsafe original name. Use --output instead");
         } else {
-            const auto candidate = filename.parent_path() / nativePath(name.value);
+            auto candidate = filename.parent_path() / nativePath(name.value);
+            if (options.unique || (offerName && candidate != target)) candidate = availablePath(candidate);
             if (options.restore || (target != candidate && suggestName(candidate))) {
                 if (inspectFile(candidate)) {
                     throw std::runtime_error("Original name already exists. Choose a different --output path");
@@ -401,6 +459,111 @@ static int guarded(auto task) {
     }
 }
 
+// Snapshot the requested files before writing anything. Directory traversal
+// is opt-in, never follows links, and excludes keys and temporary files.
+struct BatchInput {
+    fs::path path;
+    std::optional<FileState> state;
+    bool followLinks;
+};
+
+static bool isLink(const fs::path& path) {
+#ifdef _WIN32
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) throw std::runtime_error("Cannot inspect " + utf8(path));
+    return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    return fs::is_symlink(path);
+#endif
+}
+
+static std::vector<BatchInput> collectFiles(const Options& options, const std::vector<fs::path>& inputs) {
+    std::vector<BatchInput> files;
+    std::set<fs::path> seen;
+    size_t skipped = 0;
+    auto add = [&](const fs::path& file, std::optional<FileState> state, bool followLinks) {
+        if (seen.insert(fs::weakly_canonical(file)).second) files.push_back({file, state, followLinks});
+        else ++skipped;
+    };
+    for (const auto& path : inputs) {
+        if (!fs::is_directory(path)) {
+            add(path, inspectFile(path, true), true);
+            continue;
+        }
+        if (!options.recursive || isLink(path)) {
+            throw std::runtime_error("Supply a regular file or use --recursive with a directory");
+        }
+        for (fs::recursive_directory_iterator it(path), end; it != end; ++it) {
+            const auto& item = it->path();
+            if (isLink(item)) {
+                it.disable_recursion_pending();
+                ++skipped;
+                continue;
+            }
+            if (!fs::is_regular_file(it->symlink_status())) continue;
+            auto extension = utf8(item.extension());
+            std::transform(extension.begin(), extension.end(), extension.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (extension == ".key" || extension == ".hedtmp" ||
+                (!options.key.empty() && fs::equivalent(item, options.key))) {
+                ++skipped;
+                continue;
+            }
+            const auto state = inspectFile(item);
+            std::ifstream probe(item, std::ios::binary | std::ios::ate);
+            if (!probe) throw std::runtime_error("Cannot inspect " + utf8(item));
+            const std::streamsize size = probe.tellg();
+            if (size < 0 || !probe.seekg(0)) throw std::runtime_error("Cannot seek " + utf8(item));
+            const bool encrypted = format::looksEncrypted(probe, size);
+            if (encrypted == (options.operation == Operation::Encrypt)) ++skipped;
+            else add(item, state, false);
+        }
+    }
+    if (skipped) std::cout << "Skipped " << skipped << " duplicate, protected or nonmatching file(s).\n";
+    return files;
+}
+
+static int runBatch(Options options, const std::vector<fs::path>& inputs) {
+    if (!options.output.empty() || options.overwrite) {
+        throw std::runtime_error("Batch operations use separate numbered outputs. Omit --overwrite and --output");
+    }
+    BatchSession batch;
+    options.unique = true;
+    if (options.operation != Operation::Ask && options.operation != Operation::Info) {
+        if (!chooseCredentials(options)) return 2;
+        if (!options.key.empty()) {
+            batch.key = inspectFile(options.key, true);
+            if (!batch.key) throw std::runtime_error("Key file not found");
+        }
+    }
+    auto files = collectFiles(options, inputs);
+    if (files.empty()) throw std::runtime_error("No matching files to process");
+    std::cout << "Batch: " << files.size() << " file(s). Existing files will be kept.\n";
+    size_t completed = 0;
+    for (size_t i = 0; i < files.size(); ++i) {
+        const auto& entry = files[i];
+        options.input = entry.path;
+        std::cout << "[" << i + 1 << "/" << files.size() << "] " << utf8(options.input) << std::endl;
+        if (batch.key && inspectFile(options.key, true) != batch.key) {
+            throw std::runtime_error("Key file changed between files");
+        }
+        const int result = guarded([&]() {
+            if (!entry.state) throw std::runtime_error("Input was missing when the batch started");
+            if (inspectFile(entry.path, entry.followLinks) != entry.state) {
+                throw std::runtime_error("Input changed since the batch started");
+            }
+            return processFile(options, &batch) ? 0 : 2;
+        });
+        if (result == 2) return 2;
+        // A password error affects the whole batch. Do not read a second
+        // password from a redirected stream after a failed confirmation.
+        if (inputClosed() || (batch.password && batch.password->value.empty())) return 1;
+        if (result == 0) ++completed;
+    }
+    std::cout << "Completed " << completed << " of " << files.size() << " files.\n";
+    return completed == files.size() ? 0 : 1;
+}
+
 static int run(const std::vector<std::string>& args) {
     if (args.size() == 1 && args[0] == "--version") {
         std::cout << "HardEncDec " << APP_VERSION << std::endl;
@@ -411,10 +574,16 @@ static int run(const std::vector<std::string>& args) {
         return 0;
     }
     if (!args.empty()) {
-        const auto options = parseOptions(args);
+        std::vector<fs::path> inputs;
+        const auto options = parseOptions(args, inputs);
         if (options.generate) {
             generateKey(options.output.empty() ? fs::path("password.key") : options.output);
             return 0;
+        }
+        if (inputs.size() > 1 || options.recursive) {
+            int result = runBatch(options, inputs);
+            if (options.operation == Operation::Ask) pauseForKey();
+            return result;
         }
         const bool done = processFile(options);
         if (!done) std::cerr << "Cancelled.\n";
@@ -446,10 +615,6 @@ static int run(const std::vector<std::string>& args) {
 }
 
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
 struct ConsoleOutput {
     UINT codePage = GetConsoleOutputCP();
     HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);

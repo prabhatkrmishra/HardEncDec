@@ -27,7 +27,7 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
-    foreach(group IN ITEMS Quick Legacy Renames Boundaries Failures Changes)
+    foreach(group IN ITEMS Quick Legacy Renames Boundaries Failures Changes Batch Metadata Interrupted)
         add_test(NAME ${group} COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/regression.py" $<TARGET_FILE:HardEncDec> ${group})
         set_tests_properties(${group} PROPERTIES TIMEOUT 1800)

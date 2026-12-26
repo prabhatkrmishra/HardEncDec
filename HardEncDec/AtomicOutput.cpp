@@ -78,7 +78,9 @@ std::optional<FileState> inspectFile(const fs::path& path, bool followLinks) {
     return FileState{info.dwVolumeSerialNumber,
         (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow,
         (uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow,
-        ticks(info.ftLastWriteTime), ticks(info.ftCreationTime)};
+        ticks(info.ftLastWriteTime) / 10000000 - 11644473600LL, ticks(info.ftCreationTime),
+        static_cast<long>((ticks(info.ftLastWriteTime) % 10000000) * 100), 0,
+        static_cast<unsigned char>((info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 4 : 6)};
 }
 #else
 static std::system_error ioError(const char* what) {
@@ -93,7 +95,8 @@ std::optional<FileState> inspectFile(const fs::path& path, bool followLinks) {
     }
     if (!S_ISREG(st.st_mode)) throw std::runtime_error("Expected a regular file");
     return FileState{st.st_dev, st.st_ino, static_cast<uintmax_t>(st.st_size),
-        st.st_mtim.tv_sec, st.st_ctim.tv_sec, st.st_mtim.tv_nsec, st.st_ctim.tv_nsec};
+        st.st_mtim.tv_sec, st.st_ctim.tv_sec, st.st_mtim.tv_nsec, st.st_ctim.tv_nsec,
+        static_cast<unsigned char>((st.st_mode >> 6) & 6)};
 }
 
 bool AtomicOutput::ownsScratch() const noexcept {
@@ -128,6 +131,7 @@ AtomicOutput::AtomicOutput(const fs::path& target, std::optional<FileState> expe
                 ::unlink(scratch_.c_str());
                 throw error;
             }
+            access_ = static_cast<unsigned char>((st.st_mode >> 6) & 6);
             device_ = st.st_dev;
             inode_ = st.st_ino;
             return;
@@ -173,11 +177,31 @@ void AtomicOutput::selectSibling(const fs::path& target, std::optional<FileState
     expected_ = expected;
 }
 
+void AtomicOutput::restoreMetadata(int64_t seconds, uint32_t nanos, unsigned char access) {
+    if (nanos >= 1000000000 || (access & ~6)) throw std::runtime_error("Invalid file metadata");
+#ifdef _WIN32
+    if (seconds < -11644473600LL || seconds > 253402300799LL) {
+        throw std::runtime_error("Timestamp outside the supported Windows range");
+    }
+    uint64_t value = (seconds + 11644473600LL) * 10000000ULL + nanos / 100;
+    FILETIME time{static_cast<DWORD>(value), static_cast<DWORD>(value >> 32)};
+    if (!SetFileTime(handle_, nullptr, nullptr, &time)) throw ioError("Cannot restore timestamp");
+    // Keep the private Windows DACL. POSIX mode flags do not describe an ACL.
+#else
+    timespec times[2] = {{0, UTIME_OMIT}, {static_cast<time_t>(seconds), static_cast<long>(nanos)}};
+    if (times[1].tv_sec != seconds || ::futimens(fd_, times) != 0) throw ioError("Cannot restore timestamp");
+    access_ &= access;
+#endif
+}
+
 void AtomicOutput::commit() {
 #ifdef _WIN32
     if (!FlushFileBuffers(handle_)) throw ioError("Flush failed");
     if (!CloseHandle(std::exchange(handle_, nullptr))) throw ioError("Close failed");
 #else
+    // Never add executable, group or public access, or relax an existing target.
+    if (expected_) access_ &= expected_->access;
+    if (::fchmod(fd_, access_ << 6) != 0) throw ioError("Cannot set private permissions");
     if (::fsync(fd_) != 0) throw ioError("Flush failed");
     if (!ownsScratch()) throw std::runtime_error("Temporary file changed during operation");
     if (::close(std::exchange(fd_, -1)) != 0) throw ioError("Close failed");

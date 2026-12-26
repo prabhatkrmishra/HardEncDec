@@ -8,6 +8,7 @@ struct FileState {
     std::uintmax_t volume, id, size;
     std::int64_t modified, changed;
     long modifiedNanos = 0, changedNanos = 0;
+    unsigned char access = 6;
     bool operator==(const FileState&) const = default;
 };
 
@@ -23,6 +24,7 @@ public:
     AtomicOutput& operator=(const AtomicOutput&) = delete;
     void write(const void* data, size_t size);
     void selectSibling(const std::filesystem::path& target, std::optional<FileState> expected);
+    void restoreMetadata(int64_t seconds, uint32_t nanos, unsigned char access);
     void commit();
 
 private:
@@ -32,6 +34,7 @@ private:
     void* handle_ = nullptr;
 #else
     int fd_ = -1;
+    unsigned char access_ = 6;
     std::uintmax_t device_ = 0, inode_ = 0;
     bool ownsScratch() const noexcept;
 #endif

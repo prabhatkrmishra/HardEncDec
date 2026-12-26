@@ -5,6 +5,7 @@
 #include <openssl/evp.h>
 
 class AtomicOutput;
+struct FileState;
 
 class SecureString {
 public:
@@ -25,7 +26,7 @@ class Cipher {
 public:
     Cipher(const format::Header& header, const SecureString& password, bool encrypt);
     void process(std::ifstream& input, std::streamsize payloadSize, AtomicOutput* sink,
-                 SecureString& name, const std::string& label);
+                 SecureString& name, const std::string& label, const FileState& initial);
 
 private:
     const format::Header& header;

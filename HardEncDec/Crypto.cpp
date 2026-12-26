@@ -1,6 +1,7 @@
 #include "Crypto.h"
 #include "AtomicOutput.h"
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <iostream>
 #include <future>
@@ -89,7 +90,7 @@ Cipher::Cipher(const format::Header& header, const SecureString& password, bool 
 }
 
 void Cipher::process(std::ifstream& input, std::streamsize payloadSize, AtomicOutput* sink,
-                     SecureString& name, const std::string& label) {
+                     SecureString& name, const std::string& label, const FileState& initial) {
     if (encrypt && !sink) throw std::logic_error("Encryption requires an output");
     SecretBuffer buffer(BUFFER_SIZE);
     SecretBuffer result(BUFFER_SIZE + EVP_MAX_BLOCK_LENGTH);
@@ -101,6 +102,20 @@ void Cipher::process(std::ifstream& input, std::streamsize payloadSize, AtomicOu
         }
     };
     if (encrypt) sink->write(header.bytes.data(), header.bytes.size());
+    SecretBuffer metadata(format::metadataSize);
+    if (header.metadata()) {
+        if (encrypt) {
+            format::putInteger(metadata.data(), std::bit_cast<uint64_t>(initial.modified), 8);
+            format::putInteger(metadata.data() + 8, initial.modifiedNanos, 4);
+            metadata.data()[12] = initial.access;
+            transform(metadata.data(), metadata.size());
+            sink->write(result.data(), metadata.size());
+        } else {
+            format::readExact(input, buffer.data(), metadata.size());
+            transform(buffer.data(), metadata.size());
+            std::copy_n(result.data(), metadata.size(), metadata.data());
+        }
+    }
     SecretBuffer original(header.nameLength);
     if (header.nameLength) {
         if (encrypt) {
@@ -145,6 +160,10 @@ void Cipher::process(std::ifstream& input, std::streamsize payloadSize, AtomicOu
         }
         sink->write(tag, TAG_SIZE);
     } else if (header.nameLength) {
+        if (sink && header.metadata()) {
+            sink->restoreMetadata(std::bit_cast<int64_t>(format::getInteger(metadata.data(), 8)),
+                static_cast<uint32_t>(format::getInteger(metadata.data() + 8, 4)), metadata.data()[12]);
+        }
         name.value.assign(reinterpret_cast<const char*>(original.data()), original.size());
     }
 }

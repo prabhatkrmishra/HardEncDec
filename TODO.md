@@ -51,6 +51,14 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Commit the CLI and fixes together.
 
 ## 3 — Batches, metadata and release checks
-- [ ] Handle multiple files and opt-in folders, resolve conflicts, preserve private permissions and add optional timestamp metadata. Expand large-file tests and documentation.
-- [ ] Reread changes, exercise batch conflicts and compatibility, run regression checks and fix bugs.
-- [ ] Commit the remaining changes and fixes together.
+- [x] Handle multiple files and opt-in folders, resolve conflicts, preserve private permissions and add optional timestamp metadata. Expand large-file tests and documentation.
+- [x] Reread changes, exercise batch conflicts and compatibility, run regression checks and fix bugs.
+- [x] Commit the remaining changes and fixes together.
+
+### 4.1 release notes
+
+- All nine Linux release test groups passed with production key derivation. Quick checks, argument handling for batches and the 32 MiB metadata test also passed under AddressSanitizer and UndefinedBehaviorSanitizer.
+- Default encryption stays at v4. Use `--preserve-metadata` to opt into the v5 format. The reader also accepts v3 files.
+- The Linux terminal check covered quoted paths, Tab completion, Escape, password masking and a numbered original name when the destination existed.
+- A local 128 MiB cached streaming benchmark measured median rates of 955, 1125, 1177, 1188 and 1180 MiB/s with 64, 256, 512, 1024 and 2048 KiB buffers respectively. Five runs per size excluded key derivation and durable flush. Doubling the 512 KiB buffer improved the median by less than 1%, so it stays at 512 KiB.
+- The Visual Studio project files passed XML validation. A native Windows build and terminal testing remain with the Windows release.

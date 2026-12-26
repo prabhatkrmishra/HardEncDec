@@ -74,6 +74,7 @@ class Quick(Case):
         import select
         import struct
         import termios
+        (self.root / 'sample file').write_bytes(V3)
         prefix = 'a' * 25
         (self.root / 'output').mkdir()
         (self.root / (prefix + 'café')).write_bytes(V3)
@@ -94,6 +95,13 @@ class Quick(Case):
                 os.write(master, reply)
                 return text
             try:
+                prompt(b'Choose option', b'2')
+                prompt(b'Enter file path', b'"sam\t\n')
+                self.assertIn(b'Input: sample file', prompt(b'[e/D/c]', b'v'))
+                prompt(b'[p/k/f/c]', b'p')
+                prompt(b'Enter password', b'show\x12')
+                prompt(b'show', b'\x12')
+                prompt(b'****', b'\x1b')
                 prompt(b'Choose option', b'\x1b[A2')
                 # Move across a multibyte character, remove it, and insert in the middle.
                 prompt(b'Enter file path', (prefix + 'c🌱é\x1b[D\x7faf\x1b[C\x1b[H\n').encode())
@@ -291,6 +299,132 @@ class Changes(Case):
                     self.assertEqual(target.read_bytes(), b'new')
                     target.unlink()
                 self.assert_clean()
+
+
+class Batch(Case):
+    def test_selection_and_errors(self):
+        for name in ['one', 'two']:
+            (self.root / name).write_bytes(V3)
+        self.assertIn(b'Completed 2 of 2', self.call('--info', 'one', 'two', './one'))
+        self.assertIn(b'Completed 1 of 2', self.call('--info', 'missing', 'one', status=1))
+        self.call('--recursive', '.', status=1)
+        self.call('--encrypt', *KEY, '.', status=1)
+        self.call('--decrypt', *KEY, '--overwrite', 'one', 'two', status=1)
+        self.call('--encrypt', *KEY, '--output', 'out', 'one', 'two', status=1)
+        self.call('--decrypt', '--preserve-metadata', 'one', status=1)
+        self.call('--decrypt', '--unique', '--overwrite', 'one', status=1)
+        self.assertNotIn(b'Deriving key', self.call('--encrypt', '--password', 'one', 'two',
+                                                   data=b'wrong\nconfirmation\n', status=1))
+
+    def test_do_not_process_an_output_as_an_input(self):
+        source = self.root / 'plain'
+        source.write_bytes(b'keep')
+        result = subprocess.run([EXE, '--encrypt', *KEY, 'plain', 'plain.enc'],
+                                cwd=self.root, capture_output=True, timeout=420)
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn(b'missing when the batch started', result.stderr)
+        self.assertIn(b'Completed 1 of 2', result.stdout)
+        self.assertEqual(source.read_bytes(), b'keep')
+        self.assertTrue((self.root / 'plain.enc').exists())
+        self.assertFalse((self.root / 'plain.enc.enc').exists())
+
+    def test_folder_recovery(self):
+        folder = self.root / 'folder'
+        nested = folder / 'sub'
+        nested.mkdir(parents=True)
+        (nested / 'notes.txt.enc').write_bytes(V3)
+        (nested / 'notes.txt').write_bytes(b'keep')
+        (folder / 'no extension').write_bytes(V3)
+        (folder / 'spare.KEY').write_bytes(V3)
+        (folder / 'plain').write_bytes(b'plain' * 20)
+        if os.name == 'posix':
+            (folder / 'link').symlink_to('no extension')
+            (nested / 'loop').symlink_to(folder, target_is_directory=True)
+        out = self.call('--decrypt', '--recursive', '--password', folder, data=TEST_KEY + b'\n')
+        self.assertIn(b'Completed 2 of 2', out)
+        self.assertEqual(out.count(b'Enter password'), 1)
+        self.assertEqual((nested / 'notes.txt').read_bytes(), b'keep')
+        for target in [nested / 'notes (1).txt', folder / 'no extension.decrypted']:
+            self.assertEqual(target.read_bytes(), b'legacy v3 test\n')
+        self.assertEqual((folder / 'spare.KEY').read_bytes(), V3)
+
+
+class Metadata(Case):
+    def test_large_file(self):
+        import filecmp
+        source = self.root / 'report.bin'
+        with source.open('wb') as stream:
+            block = bytes(range(256)) * (BLOCK // 256)
+            for _ in range(64):
+                stream.write(block)
+            stream.write(b'extra')
+        stamp = 1672531200123456700
+        os.utime(source, ns=(stamp, stamp))
+        if os.name == 'posix':
+            source.chmod(0o400)
+        self.call('--encrypt', '--preserve-metadata', *KEY, '--output', 'moved', source)
+        moved = self.root / 'moved'
+        with moved.open('rb') as stream:
+            header = stream.read(50)
+        self.assertEqual(header[:8], b'HARDENC\x05')
+        self.assertEqual(int.from_bytes(header[14:22], 'big'), source.stat().st_size)
+        self.assertEqual(moved.stat().st_size, source.stat().st_size + 79 + len(source.name))
+        self.assertIn(b'HardEncDec v5', self.call('--info', moved))
+        self.call('--decrypt', '--restore-name', '--unique', *KEY, moved)
+        restored = self.root / 'report (1).bin'
+        self.assertTrue(filecmp.cmp(source, restored, shallow=False))
+        self.assertEqual(restored.stat().st_mtime_ns, source.stat().st_mtime_ns)
+        if os.name == 'posix':
+            self.assertEqual(restored.stat().st_mode & 0o777, 0o400)
+        with moved.open('r+b') as stream:
+            stream.seek(50)
+            byte = stream.read(1)[0]
+            stream.seek(50)
+            stream.write(bytes([byte ^ 1]))
+        self.assertIn(b'tampered', self.call('--decrypt', *KEY, moved, status=1))
+        self.assertFalse((self.root / 'moved.decrypted').exists())
+        with moved.open('r+b') as stream:
+            stream.truncate(moved.stat().st_size - 1)
+        out = self.call('--verify', '--password', moved, status=1)
+        self.assertIn(b'length mismatch', out)
+        self.assertNotIn(b'Enter password', out)
+        self.assertNotIn(b'Deriving key', out)
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'Linux signals')
+class Interrupted(Case):
+    def test_stop(self):
+        import signal
+        source = self.root / 'large'
+        with source.open('wb') as stream:
+            stream.truncate(256 * 1024 * 1024)
+        for stage in ('derive', 'stream'):
+            with self.subTest(stage=stage), subprocess.Popen(
+                    [EXE, '--encrypt', *KEY, source], cwd=self.root, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                try:
+                    for line in proc.stdout:
+                        if b'Deriving key' in line:
+                            break
+                    else:
+                        self.fail('Derivation did not start')
+                    self.assert_clean()
+                    if stage == 'stream':
+                        deadline = time.monotonic() + 420
+                        while not list(self.root.glob('*.hedtmp')):
+                            self.assertIsNone(proc.poll())
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(0.002)
+                    proc.send_signal(signal.SIGINT)
+                    out, err = proc.communicate(timeout=420)
+                    self.assertEqual(proc.returncode, 2, (out, err))
+                    self.assertIn(b'Cancelled', err)
+                    self.assert_clean()
+                    self.assertFalse((self.root / 'large.enc').exists())
+                    self.assertEqual(source.stat().st_size, 256 * 1024 * 1024)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
 
 
 if __name__ == '__main__':
