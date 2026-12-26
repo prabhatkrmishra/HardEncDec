@@ -40,6 +40,48 @@ class Case(unittest.TestCase):
 
 
 class Quick(Case):
+    @unittest.skipUnless(os.name == 'posix', 'POSIX permissions')
+    def test_output_permissions(self):
+        folder = self.root / 'no write'
+        folder.mkdir()
+        cipher = folder / 'archive'
+        cipher.write_bytes(V3)
+        folder.chmod(0o500)
+        self.addCleanup(folder.chmod, 0o700)
+        if os.access(folder, os.W_OK):
+            self.skipTest('User can bypass directory permissions')
+        for args in [('--encrypt', '--output', folder / 'result'), ('--decrypt',)]:
+            out = self.call(*args, '--password', cipher, status=1)
+            self.assertIn(b'Cannot write to output directory', out)
+            self.assertIn(b'no write', out)
+            self.assertNotIn(b'Enter password', out)
+            self.assertNotIn(b'Deriving key', out)
+        self.assertIn(b'HardEncDec v3', self.call('--info', cipher))
+        self.assertEqual(list(folder.iterdir()), [cipher])
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX permissions')
+    def test_partial_scan(self):
+        folder = self.root / 'locked folder'
+        folder.mkdir()
+        (folder / 'inside').write_bytes(V3)
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o700)
+        blocked = self.root / 'locked file'
+        blocked.write_bytes(V3)
+        blocked.chmod(0)
+        self.addCleanup(blocked.chmod, 0o600)
+        if os.access(folder, os.R_OK) or os.access(blocked, os.R_OK):
+            self.skipTest('User can bypass permissions')
+        (self.root / 'readable').mkdir()
+        (self.root / 'readable' / 'one').write_bytes(V3)
+        (self.root / 'two').write_bytes(V3)
+        out = self.call('--info', '--recursive', '.', status=1)
+        self.assertIn(b'Completed 2 of 2', out)
+        self.assertIn(b'locked folder', out)
+        self.assertIn(b'locked file', out)
+        self.assertIn(b'Scan incomplete', out)
+        self.assertEqual(out.count(b'Unverified header'), 2)
+
     def test_keys(self):
         self.call('--generate-key', '--output', 'test.key', status=1)
         self.call('--generate-key', '--overwrite', status=1)
@@ -308,6 +350,8 @@ class Batch(Case):
         self.assertIn(b'Completed 2 of 2', self.call('--info', 'one', 'two', './one'))
         self.assertIn(b'Completed 1 of 2', self.call('--info', 'missing', 'one', status=1))
         self.call('--recursive', '.', status=1)
+        out = self.call('--encrypt', *KEY, 'one', '.', status=1)
+        self.assertNotIn(b'Deriving key', out)
         self.call('--encrypt', *KEY, '.', status=1)
         self.call('--decrypt', *KEY, '--overwrite', 'one', 'two', status=1)
         self.call('--encrypt', *KEY, '--output', 'out', 'one', 'two', status=1)

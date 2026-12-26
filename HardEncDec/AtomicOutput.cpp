@@ -105,6 +105,24 @@ bool AtomicOutput::ownsScratch() const noexcept {
 }
 #endif
 
+// Check creation rights without touching the directory. The exclusive open
+// after derivation still handles changes and filesystem-specific restrictions.
+void requireWritableDirectory(const fs::path& directory) {
+#ifdef _WIN32
+    HANDLE handle = CreateFileW(directory.c_str(), FILE_ADD_FILE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(handle);
+        return;
+    }
+#else
+    if (::access(directory.c_str(), W_OK | X_OK) == 0) return;
+#endif
+    auto error = ioError("Cannot write to output directory");
+    throw std::runtime_error(utf8(directory) + ": " + error.what());
+}
+
 AtomicOutput::AtomicOutput(const fs::path& target, std::optional<FileState> expected)
     : target_(target), expected_(expected) {
     for (int attempt = 0; attempt < 16; ++attempt) {

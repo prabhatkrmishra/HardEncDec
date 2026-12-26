@@ -62,3 +62,20 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - The Linux terminal check covered quoted paths, Tab completion, Escape, password masking and a numbered original name when the destination existed.
 - A local 128 MiB cached streaming benchmark measured median rates of 955, 1125, 1177, 1188 and 1180 MiB/s with 64, 256, 512, 1024 and 2048 KiB buffers respectively. Five runs per size excluded key derivation and durable flush. Doubling the 512 KiB buffer improved the median by less than 1%, so it stays at 512 KiB.
 - The Visual Studio project files passed XML validation. A native Windows build and terminal testing remain with the Windows release.
+
+# Fixes from the archive and video tests
+
+## 1 — Recursive scans and destination access
+- [x] Continue past inaccessible paths, report partial results and check destination access before deriving a key.
+- [x] Reread the changes, test permission failures and readable siblings, and fix any bugs found.
+- [x] Commit the scan and permission changes with their tests.
+
+## 2 — Long filenames and conflict handling
+- [ ] Fit generated output names to filesystem limits, preserving Unicode, suffixes and conflict numbering.
+- [ ] Reread the changes, exercise maximum-length names and collisions on real files, and fix any bugs found.
+- [ ] Commit the naming changes with their tests.
+
+## 3 — Cancellation and early length checks
+- [ ] Make Ctrl+C responsive during derivation, check lengths before derivation when available, and support checking existing v4 files against a known size.
+- [ ] Reread the changes, test interruption, truncation, compatibility and both original files, fix issues and refresh the Linux build.
+- [ ] Commit the cancellation and length checks with their tests and release notes.

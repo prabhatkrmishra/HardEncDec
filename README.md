@@ -101,7 +101,9 @@ Without an explicit operation, choose what to do for each supplied file.
 
 Folders require `--recursive` and an explicit operation. The program lists files
 before writing and skips symbolic links, the active key, `.key` and `.hedtmp`
-files. Recursive encryption skips files that look encrypted. Recursive decryption,
+files. A scan error names the inaccessible file or folder. HardEncDec continues
+with readable entries and returns status 1 for a partial batch.
+Recursive encryption skips files that look encrypted. Recursive decryption,
 verification and inspection select only files that look encrypted. The header
 hint can misclassify data, especially v3, which has a one-byte marker. Pass
 individual file paths to bypass this filter. Use ordinary `--decrypt` for v3
@@ -163,8 +165,9 @@ older application. Releases before 4.0 cannot read v4.
 
 ## File handling
 
-Choose an output directory you trust. HardEncDec checks available space and
-rechecks the input, key and destination after derivation. Only then does it
+Choose an output directory you trust. HardEncDec checks directory write access and
+free space without creating a test file. It rechecks these conditions, the input,
+key and destination after derivation. Only then does it
 create a private, randomly named `*.hedtmp` file beside the target. It checks
 reads, writes and finalization and looks for file changes before publishing.
 A new destination cannot replace a file that appeared during processing.

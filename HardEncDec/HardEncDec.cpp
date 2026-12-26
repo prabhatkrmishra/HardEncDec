@@ -209,9 +209,10 @@ static fs::path parentOf(const fs::path& target) {
     return target.has_parent_path() ? target.parent_path() : fs::path(".");
 }
 
-static void requireSpace(const fs::path& target, uintmax_t needed) {
+static void checkDestination(const fs::path& target, uintmax_t needed) {
     const auto directory = parentOf(target);
     if (!fs::is_directory(directory)) throw std::runtime_error("Missing output directory: " + utf8(directory));
+    requireWritableDirectory(directory);
     const auto available = fs::space(directory).available;
     if (available < needed) {
         throw std::runtime_error("Not enough disk space. Need " + std::to_string(needed)
@@ -334,6 +335,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
                 if (!path.empty()) { options.output = nativePath(path); offerName = false; }
             }
         }
+        checkDestination(target, needed);
         if (options.unique && !options.restore) target = availablePath(target);
         if (!options.restore) std::cout << "Output: " << utf8(target) << std::endl;
         if (!options.restore) expected = inspectFile(target);
@@ -347,7 +349,6 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
             }
             if (!askOverwrite()) return false;
         }
-        requireSpace(target, needed);
         warnScratchFiles(parentOf(target));
     }
 
@@ -402,7 +403,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     checkFiles();
     std::optional<AtomicOutput> output;
     if (!verify) {
-        requireSpace(target, needed);
+        checkDestination(target, needed);
         output.emplace(target, expected);
     }
     cipher.process(input, payloadSize, output ? &*output : nullptr, name, label, *initial);
@@ -477,50 +478,85 @@ static bool isLink(const fs::path& path) {
 #endif
 }
 
-static std::vector<BatchInput> collectFiles(const Options& options, const std::vector<fs::path>& inputs) {
+struct Scan {
     std::vector<BatchInput> files;
+    size_t errors = 0;
+
+    void report(const fs::path& path, const std::string& message) {
+        ++errors;
+        std::cerr << "Cannot scan " << utf8(path) << ": " << message << '\n';
+    }
+};
+
+static Scan collectFiles(const Options& options, const std::vector<fs::path>& inputs) {
+    Scan scan;
     std::set<fs::path> seen;
     size_t skipped = 0;
     auto add = [&](const fs::path& file, std::optional<FileState> state, bool followLinks) {
-        if (seen.insert(fs::weakly_canonical(file)).second) files.push_back({file, state, followLinks});
+        if (seen.insert(fs::weakly_canonical(file)).second) scan.files.push_back({file, state, followLinks});
         else ++skipped;
     };
+    auto inspectEntry = [&](const fs::path& item) {
+        auto extension = utf8(item.extension());
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (extension == ".key" || extension == ".hedtmp" ||
+            (!options.key.empty() && fs::equivalent(item, options.key))) {
+            ++skipped;
+            return;
+        }
+        const auto state = inspectFile(item);
+        std::ifstream probe(item, std::ios::binary | std::ios::ate);
+        if (!probe) throw std::runtime_error("Cannot open file for reading");
+        const std::streamsize size = probe.tellg();
+        if (size < 0 || !probe.seekg(0)) throw std::runtime_error("Cannot seek input");
+        if (format::looksEncrypted(probe, size) == (options.operation == Operation::Encrypt)) ++skipped;
+        else add(item, state, false);
+    };
+
+    // Each directory gets its own iterator. Failure to open one subtree must
+    // leave the parent and every other queued directory available for scanning.
+    std::vector<fs::path> directories;
     for (const auto& path : inputs) {
-        if (!fs::is_directory(path)) {
-            add(path, inspectFile(path, true), true);
+        try {
+            if (!fs::is_directory(path)) {
+                add(path, inspectFile(path, true), true);
+                continue;
+            }
+        } catch (const std::runtime_error& error) {
+            scan.report(path, error.what());
             continue;
         }
-        if (!options.recursive || isLink(path)) {
-            throw std::runtime_error("Supply a regular file or use --recursive with a directory");
-        }
-        for (fs::recursive_directory_iterator it(path), end; it != end; ++it) {
-            const auto& item = it->path();
-            if (isLink(item)) {
-                it.disable_recursion_pending();
-                ++skipped;
+        if (!options.recursive) throw std::runtime_error("Use --recursive with a directory: " + utf8(path));
+        directories.push_back(path);
+    }
+    while (!directories.empty()) {
+        auto path = std::move(directories.back());
+        directories.pop_back();
+        std::error_code ec;
+        try {
+            if (isLink(path)) {
+                scan.report(path, "Refusing to follow a directory link");
                 continue;
             }
-            if (!fs::is_regular_file(it->symlink_status())) continue;
-            auto extension = utf8(item.extension());
-            std::transform(extension.begin(), extension.end(), extension.begin(),
-                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (extension == ".key" || extension == ".hedtmp" ||
-                (!options.key.empty() && fs::equivalent(item, options.key))) {
-                ++skipped;
-                continue;
+            for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) {
+                const auto& item = it->path();
+                try {
+                    if (isLink(item)) { ++skipped; continue; }
+                    const auto status = it->symlink_status();
+                    if (fs::is_directory(status)) directories.push_back(item);
+                    else if (fs::is_regular_file(status)) inspectEntry(item);
+                } catch (const std::runtime_error& error) {
+                    scan.report(item, error.what());
+                }
             }
-            const auto state = inspectFile(item);
-            std::ifstream probe(item, std::ios::binary | std::ios::ate);
-            if (!probe) throw std::runtime_error("Cannot inspect " + utf8(item));
-            const std::streamsize size = probe.tellg();
-            if (size < 0 || !probe.seekg(0)) throw std::runtime_error("Cannot seek " + utf8(item));
-            const bool encrypted = format::looksEncrypted(probe, size);
-            if (encrypted == (options.operation == Operation::Encrypt)) ++skipped;
-            else add(item, state, false);
+            if (ec) scan.report(path, ec.message());
+        } catch (const std::runtime_error& error) {
+            scan.report(path, error.what());
         }
     }
     if (skipped) std::cout << "Skipped " << skipped << " duplicate, protected or nonmatching file(s).\n";
-    return files;
+    return scan;
 }
 
 static int runBatch(Options options, const std::vector<fs::path>& inputs) {
@@ -536,7 +572,9 @@ static int runBatch(Options options, const std::vector<fs::path>& inputs) {
             if (!batch.key) throw std::runtime_error("Key file not found");
         }
     }
-    auto files = collectFiles(options, inputs);
+    const auto scan = collectFiles(options, inputs);
+    const auto& files = scan.files;
+    if (scan.errors) std::cerr << "Scan incomplete. " << scan.errors << " path(s) inaccessible.\n";
     if (files.empty()) throw std::runtime_error("No matching files to process");
     std::cout << "Batch: " << files.size() << " file(s). Existing files will be kept.\n";
     size_t completed = 0;
@@ -561,7 +599,7 @@ static int runBatch(Options options, const std::vector<fs::path>& inputs) {
         if (result == 0) ++completed;
     }
     std::cout << "Completed " << completed << " of " << files.size() << " files.\n";
-    return completed == files.size() ? 0 : 1;
+    return completed == files.size() && scan.errors == 0 ? 0 : 1;
 }
 
 static int run(const std::vector<std::string>& args) {

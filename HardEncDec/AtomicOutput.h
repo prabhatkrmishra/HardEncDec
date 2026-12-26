@@ -14,6 +14,8 @@ struct FileState {
 
 std::optional<FileState> inspectFile(const std::filesystem::path& path, bool followLinks = false);
 
+void requireWritableDirectory(const std::filesystem::path& directory);
+
 // Write only to a private, exclusively created sibling. An empty expected state
 // means the caller never authorized replacement, even if a file appears later.
 class AtomicOutput {
