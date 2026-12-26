@@ -1,3 +1,3 @@
 #pragma once
 
-inline constexpr char APP_VERSION[] = "4.1.0";
+inline constexpr char APP_VERSION[] = "5.0.0";

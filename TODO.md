@@ -76,6 +76,13 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Commit the naming changes with their tests.
 
 ## 3 — Cancellation and early length checks
-- [ ] Make Ctrl+C responsive during derivation, check lengths before derivation when available, and support checking existing v4 files against a known size.
-- [ ] Reread the changes, test interruption, truncation, compatibility and both original files, fix issues and refresh the Linux build.
-- [ ] Commit the cancellation and length checks with their tests and release notes.
+- [x] Make Ctrl+C responsive during derivation, write only v5 with stored lengths and support known-size checks on older files.
+- [x] Reread the changes, test interruption, truncation, compatibility and both original files, fix issues and refresh the Linux build.
+- [x] Commit the cancellation and length checks with their tests and release notes.
+
+### 5.0.0 release notes
+
+- All new encryption writes v5. The v3 and v4 readers remain available for recovery. Use `--expected-size` with a known original byte count for early checks on those older files.
+- All nine Linux test groups passed. The ZIP and MP4 round trips matched byte for byte, including long-name conflicts. Both media integrity checks passed.
+- Ctrl+C during key derivation stopped the CLI in 41.5–55.1 ms in 12 Linux trials. The quick tests, batch argument handling and interruption tests passed under AddressSanitizer and UndefinedBehaviorSanitizer.
+- Visual Studio project XML was validated. Windows compilation and console tests remain unverified.

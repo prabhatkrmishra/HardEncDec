@@ -15,6 +15,7 @@
 #include <set>
 #include <atomic>
 #include <csignal>
+#include <cstdlib>
 #include <clocale>
 #include <iostream>
 #include <algorithm>
@@ -90,23 +91,27 @@ struct Options {
     Operation operation = Operation::Ask;
     fs::path input, output, key;
     bool password = false, overwrite = false, generate = false, restore = false;
-    bool recursive = false, unique = false, preserve = false;
+    bool recursive = false, unique = false;
     size_t limit = 0;
+    std::optional<uint64_t> expectedSize;
 };
 
 static void usage() {
     std::cout << "HardEncDec " << APP_VERSION << "\n"
         "  HardEncDec [--encrypt|--decrypt|--verify|--info] [--output PATH] [--key-file PATH|--password]\n"
         "             [--overwrite|--unique] [--restore-name] [--max-password-bytes N]\n"
-        "             [--preserve-metadata] [--recursive] [--] FILE ...\n"
+        "             [--preserve-metadata] [--expected-size BYTES] [--recursive] [--] FILE ...\n"
         "  HardEncDec --generate-key [--output PATH]\n"
         "  HardEncDec --version | --help\n"
+        "Encryption always writes v5 with the original length, modification time and owner read/write flags.\n"
+        "Version 3 and 4 files are supported for reading only.\n"
+        "--expected-size checks the original byte count for one --decrypt, --verify or --info input.\n"
         "With no arguments, open the menu. Passwords are read from standard input.\n";
 }
 
 static Options parseOptions(const std::vector<std::string>& args, std::vector<fs::path>& inputs) {
     Options options;
-    bool literal = false;
+    bool literal = false, preserve = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const auto& arg = args[i];
         if (literal || !arg.starts_with("--")) {
@@ -126,6 +131,16 @@ static Options parseOptions(const std::vector<std::string>& args, std::vector<fs
                 throw std::runtime_error("Expected one path for " + arg);
             }
             path = nativePath(args[i]);
+        } else if (arg == "--expected-size") {
+            if (++i == args.size() || options.expectedSize) throw std::runtime_error("Provide one expected size");
+            const auto& value = args[i];
+            const auto end = value.data() + value.size();
+            uint64_t bytes = 0;
+            auto parsed = std::from_chars(value.data(), end, bytes);
+            if (parsed.ec != std::errc{} || parsed.ptr != end) {
+                throw std::runtime_error("Expected size must be a nonnegative byte count");
+            }
+            options.expectedSize = bytes;
         } else if (arg == "--max-password-bytes") {
             if (++i == args.size() || options.limit) throw std::runtime_error("Provide one password limit");
             const auto& value = args[i];
@@ -137,16 +152,20 @@ static Options parseOptions(const std::vector<std::string>& args, std::vector<fs
         } else if (arg == "--restore-name") options.restore = true;
         else if (arg == "--unique") options.unique = true;
         else if (arg == "--recursive") options.recursive = true;
-        else if (arg == "--preserve-metadata") options.preserve = true;
+        else if (arg == "--preserve-metadata") preserve = true; // Compatible with 4.1 command lines.
         else if (arg == "--generate-key") options.generate = true;
         else if (arg == "--password") options.password = true;
         else if (arg == "--overwrite") options.overwrite = true;
         else throw std::runtime_error("Unknown option: " + arg);
     }
+    if (options.expectedSize && (inputs.size() != 1 || options.recursive ||
+        options.operation == Operation::Encrypt || options.operation == Operation::Ask)) {
+        throw std::runtime_error("Use --expected-size with one --decrypt, --verify or --info input");
+    }
     if (options.unique && (options.overwrite || options.operation == Operation::Verify || options.operation == Operation::Info)) {
         throw std::runtime_error("--unique needs a writable destination and conflicts with --overwrite");
     }
-    if (options.preserve && options.operation != Operation::Encrypt) {
+    if (preserve && options.operation != Operation::Encrypt) {
         throw std::runtime_error("Use --preserve-metadata with --encrypt to write V5");
     }
     if (options.recursive && options.operation == Operation::Ask) {
@@ -292,9 +311,13 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
         if (encryptedHint) std::cerr << "Warning: this file may already be encrypted.\n";
         name.value = utf8(filename.filename());
     }
-    auto header = encrypt ? format::create(name.value.size(), options.preserve, size) : format::read(input, size);
+    auto header = encrypt ? format::create(name.value.size(), size) : format::read(input, size);
     const auto overhead = header.overhead();
     const auto payloadSize = encrypt ? size : size - overhead;
+    if (options.expectedSize && *options.expectedSize != static_cast<uint64_t>(payloadSize)) {
+        throw std::runtime_error("Payload length mismatch. Expected " + std::to_string(*options.expectedSize)
+            + " bytes, found " + std::to_string(payloadSize));
+    }
     const int version = header.version();
     if (operation == Operation::Info) {
         std::cout << "Unverified header | HardEncDec v" << version << "\n"
@@ -302,6 +325,9 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
                   << "File size: " << size << " bytes\nPayload: " << payloadSize
                   << " bytes\nEncrypted filename: " << header.nameLength << " bytes\n"
                   << "Encrypted timestamp and permissions: " << (header.metadata() ? "yes" : "no") << "\n"
+                  << (header.metadata() ? "Stored payload length matches the file.\n"
+                      : options.expectedSize ? "No stored length. Supplied original byte count matches.\n"
+                      : "No stored length. Use --expected-size with the known original byte count.\n")
                   << "Use --verify to authenticate the file.\n";
         return true;
     }
@@ -677,15 +703,35 @@ struct ConsoleOutput {
             SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
         }
     }
-    ~ConsoleOutput() {
+    ~ConsoleOutput() { restore(); }
+    void restore() const {
         if (console) {
             SetConsoleMode(handle, mode);
             SetConsoleOutputCP(codePage);
         }
     }
 };
+static ConsoleOutput& consoleOutput() {
+    static ConsoleOutput console;
+    return console;
+}
+#endif
+
+void checkDerivationCancelled() {
+    if (!interrupted) return;
+    // The OpenSSL call cannot be interrupted. Unwinding would wait for its
+    // future. Only during derivation, before any scratch file is opened, the
+    // CLI can stop together with the worker without leaving a partial output.
+    std::cerr << "\nCancelled.\n" << std::flush;
+#ifdef _WIN32
+    consoleOutput().restore();
+#endif
+    std::_Exit(2);
+}
+
+#ifdef _WIN32
 int wmain(int argc, wchar_t* argv[]) {
-    ConsoleOutput console;
+    consoleOutput();
 #else
 int main(int argc, char* argv[]) {
     std::setlocale(LC_CTYPE, ""); // Use the terminal locale for UTF-8 cell widths.

@@ -58,21 +58,20 @@ inline uint64_t getInteger(const unsigned char* in, size_t bytes) {
     return value;
 }
 
-inline Header create(size_t nameLength, bool metadata, uint64_t size) {
+// The writer always emits v5. Older layouts are read-only.
+inline Header create(size_t nameLength, uint64_t size) {
     if (!nameLength || nameLength > maxName) throw std::runtime_error("Invalid original filename length");
-    Header h{std::vector<unsigned char>(metadata ? v5Size : v4Size), nameLength};
+    Header h{std::vector<unsigned char>(v5Size), nameLength};
     std::copy(magic.begin(), magic.end(), h.bytes.begin());
     size_t i = magic.size();
-    h.bytes[i++] = metadata ? 5 : FILE_VERSION;
+    h.bytes[i++] = FILE_VERSION;
     for (int shift = 24; shift >= 0; shift -= 8) {
         h.bytes[i++] = static_cast<unsigned char>(PBKDF2_ITERATIONS >> shift);
     }
     h.bytes[i++] = static_cast<unsigned char>(nameLength >> 8);
     h.bytes[i++] = static_cast<unsigned char>(nameLength);
-    if (metadata) {
-        putInteger(h.bytes.data() + i, size, 8);
-        i += 8;
-    }
+    putInteger(h.bytes.data() + i, size, 8);
+    i += 8;
     if (RAND_bytes(h.bytes.data() + i, SALT_SIZE + AES_IVLEN) != 1) {
         throw std::runtime_error("Random number generation failed");
     }
@@ -92,10 +91,10 @@ inline Header read(std::ifstream& input, std::streamsize size) {
         throw std::runtime_error("Unrecognized file format. Expected HardEncDec v3, v4 or v5");
     }
     size_t i = magic.size();
-    if (h.version() == 5) {
+    if (h.version() == FILE_VERSION) {
         h.bytes.resize(v5Size);
         readExact(input, h.bytes.data() + v4Size, v5Size - v4Size);
-    } else if (h.version() != FILE_VERSION) {
+    } else if (h.version() != 4) {
         throw std::runtime_error("Unsupported HardEncDec version");
     }
     ++i;

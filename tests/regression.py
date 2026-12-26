@@ -12,6 +12,11 @@ EXE = str(Path(sys.argv.pop(1)).resolve())
 V3 = bytes.fromhex(
     '03f6de9e90a699dd9a5d087a90a607876c7c3e79ffc9acb68fe945686947'
     'f0799b6ee9fc1f3eb6b774d485ba3ade8d2aa56651768fc2dcb734823aad')
+# Created with the 4.1.0 binary at commit 66e939d, using TEST_KEY.
+V4 = bytes.fromhex(
+    '48415244454e430405f5e100000aa20bfce3d19444b44e5b0f370490dfe4'
+    '4d684df09557feb0f8561fe75ca5635ecbfeadbf1bc94611c480ad5bfcd2'
+    '20a5d24ccf4c4ff7ad0394be5e756a79fb3131003f5dc0')
 TEST_KEY = b'disposable-test-password'
 KEY = ['--key-file', 'test.key']
 BLOCK = 512 * 1024
@@ -116,6 +121,7 @@ class Quick(Case):
         self.call('--help')
         self.call('--decrypt', 'missing', status=1)
         self.call('--decrypt', '--encrypt', 'test.key', status=1)
+        self.call('--encrypt', '--format', 'v4', 'test.key', status=1)
         self.call('--encrypt', '--output', status=1)
         self.call('--encrypt', '--password', '--output', './', '--unique', 'test.key', status=1)
         self.call('--encrypt', *KEY, '--password', 'test.key', status=1)
@@ -194,7 +200,7 @@ class Quick(Case):
 
     def test_inspection(self):
         (self.root / 'file').write_bytes(V3)
-        self.assertIn(b'4.1.0', self.call('--version'))
+        self.assertIn(b'5.0.0', self.call('--version'))
         out = self.call('--info', 'file')
         self.assertIn(b'Unverified header', out)
         self.assertIn(b'Payload: 15 bytes', out)
@@ -214,6 +220,26 @@ class Quick(Case):
         self.assertIn(b'3 byte limit', text)
         self.assertNotIn(b'Deriving key', text)
 
+    def test_known_size(self):
+        source = self.root / 'renamed'
+        for data in [V3, V4]:
+            source.write_bytes(data)
+            self.assertIn(b'No stored length', self.call('--info', '--expected-size', '15', source))
+            for damaged in (data[:-1], data + b'x'):
+                source.write_bytes(damaged)
+                for operation in ('--decrypt', '--verify'):
+                    out = self.call(operation, '--password', '--expected-size', '15', source, status=1)
+                    self.assertIn(b'length mismatch', out)
+                    self.assertNotIn(b'Enter password', out)
+                    self.assertNotIn(b'Deriving key', out)
+        source.write_bytes(V4[:-15])  # Structurally empty, unauthenticated header.
+        self.call('--info', '--expected-size', '0', source)
+        for invalid in ('', '-1', '10x', '18446744073709551616'):
+            self.call('--info', '--expected-size', invalid, source, status=1)
+        self.call('--info', '--expected-size', '0', '--expected-size', '0', source, status=1)
+        self.call('--verify', '--expected-size', '0', source, source, status=1)
+        self.call('--encrypt', '--expected-size', '0', source, status=1)
+
     def test_preflight(self):
         for data in (V3[:44], b'plain' * 20, b'HARDENC\x05' + bytes(60),
                      b'HARDENC\x04' + bytes(60),
@@ -226,6 +252,13 @@ class Quick(Case):
 
 
 class Legacy(Case):
+    def test_v4_recovery(self):
+        source = self.root / 'renamed'
+        source.write_bytes(V4)
+        self.call('--decrypt', '--expected-size', '15', '--restore-name', *KEY, source)
+        self.assertEqual((self.root / 'sample.txt').read_bytes(), b'legacy v4 test\n')
+        self.assertEqual(source.read_bytes(), V4)
+
     def test_verify_only(self):
         (self.root / 'renamed').write_bytes(V3)
         result = self.call('--verify', *KEY, 'renamed')
@@ -255,9 +288,16 @@ class Renames(Case):
         result = self.call('--encrypt', '--password', original, data=(password + b'\n') * 2)
         self.assertIn(b'Confirm password', result)
         encoded = (self.root / (original + '.enc')).read_bytes()
-        self.assertEqual(encoded[:8], b'HARDENC\x04')
+        self.assertEqual(encoded[:8], b'HARDENC\x05')
         self.assertNotIn(original.encode(), encoded)
-        self.assertEqual(len(encoded), 58 + len(original.encode()) + len(data))
+        self.assertEqual(len(encoded), 79 + len(original.encode()) + len(data))
+        self.assertEqual(int.from_bytes(encoded[14:22], 'big'), len(data))
+        for damaged in [encoded[:-1], encoded + b'x']:
+            (self.root / 'damaged').write_bytes(damaged)
+            result = self.call('--decrypt', '--password', 'damaged', status=1)
+            self.assertIn(b'length mismatch', result)
+            self.assertNotIn(b'Deriving key', result)
+            self.assertNotIn(b'Enter password', result)
         folder = self.root / 'new folder'
         folder.mkdir()
         for name, dest in [('report.pdf', 'report.pdf.decrypted'), ('noextension', 'noextension.decrypted'),
@@ -297,7 +337,7 @@ class Failures(Case):
         encoded = (self.root / 'encrypted').read_bytes()
         target = self.root / 'existing'
         target.write_bytes(b'keep this')
-        for index in (None, 13, 42, -1):
+        for index in (None, 22, 63, -1):
             with self.subTest(change=index):
                 edited = bytearray(encoded)
                 if index is None:
@@ -390,7 +430,7 @@ class Batch(Case):
         self.assertIn(b'missing when the batch started', result.stderr)
         self.assertIn(b'Completed 1 of 2', result.stdout)
         self.assertEqual(source.read_bytes(), b'keep')
-        self.assertTrue((self.root / 'plain.enc').exists())
+        self.assertEqual((self.root / 'plain.enc').read_bytes()[:8], b'HARDENC\x05')
         self.assertFalse((self.root / 'plain.enc.enc').exists())
 
     def test_folder_recovery(self):
@@ -480,8 +520,10 @@ class Interrupted(Case):
                             self.assertIsNone(proc.poll())
                             self.assertLess(time.monotonic(), deadline)
                             time.sleep(0.002)
+                    else:
+                        time.sleep(0.2)  # Exercise cancellation inside the production KDF.
                     proc.send_signal(signal.SIGINT)
-                    out, err = proc.communicate(timeout=420)
+                    out, err = proc.communicate(timeout=3)
                     self.assertEqual(proc.returncode, 2, (out, err))
                     self.assertIn(b'Cancelled', err)
                     self.assert_clean()

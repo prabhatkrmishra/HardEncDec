@@ -1,9 +1,10 @@
-# HardEncDec 4.1
+# HardEncDec 5.0
 
 HardEncDec encrypts files on Linux and Windows with OpenSSL AES-256-GCM.
-It writes **v4 by default**, reads **v3, v4 and v5**, and writes **v5** only
-when you request file metadata. You can rename an encrypted
-file, change its extension or move it to a different folder before decrypting it.
+**Every new encryption uses v5** in the menu, command line and batch mode.
+It reads v3, v4 and v5. You can rename an encrypted file, change its extension
+or move it to a different folder before decrypting it. HardEncDec 4.1 and later
+can open v5 files. Keep a compatible reader with your backups.
 
 ## Use the menu
 
@@ -59,6 +60,14 @@ HardEncDec --decrypt --key-file personal.key --output recovered.txt backup.bin
 authenticates the entire file without writing plaintext or creating scratch
 files. Use `--version` for the application version.
 
+V5 checks the stored payload length before asking for a password. V3 and v4
+have no stored length. If you know the original file was exactly 12345 bytes,
+use `HardEncDec --verify --expected-size 12345 --key-file personal.key backup.bin`.
+This also works with `--decrypt` and `--info` for a single file. Supply the
+original plaintext byte count from a trusted record. A matching size alone
+cannot detect changes to the contents. Without a known length, older files
+need full verification to detect some truncations.
+
 To type a password, use `HardEncDec --encrypt --password notes.txt` or
 `HardEncDec --decrypt --password backup.bin`. The program reads passwords from
 standard input. Set an optional UTF-8 byte limit with
@@ -89,7 +98,6 @@ Use `--output` alone to choose a different name.
 HardEncDec --encrypt --key-file personal.key a.txt b.txt
 HardEncDec --verify --recursive --key-file personal.key backups
 HardEncDec --decrypt --recursive --restore-name --password backups
-HardEncDec --encrypt --preserve-metadata --key-file personal.key report.txt
 ```
 
 With an explicit operation, one set of credentials applies to the batch. Files
@@ -120,7 +128,7 @@ remaining. The summary separates key derivation from file processing. The progra
 processes data in 512 KiB chunks and checks the 16-byte GCM tag before
 publishing plaintext.
 
-### Version 4
+### Version 4 (read only)
 
 All multibyte integers are big-endian. The complete 42-byte header is GCM
 additional authenticated data. The encrypted basename and file bytes form a
@@ -138,12 +146,13 @@ single ciphertext with one final tag.
 | 42 + N | variable | Encrypted file data, possibly empty |
 | end − 16 | 16 | Authentication tag |
 
-### Version 5 (optional)
+### Version 5
 
-`--encrypt --preserve-metadata` stores the modification time and owner read/write
-flags. **Older builds cannot read v5**. Decryption applies the authenticated
-metadata automatically. Linux restores only private owner read/write permissions,
-subject to the creation mask and any existing destination restrictions. Windows
+V5 always stores the modification time and owner read/write flags.
+Existing commands using `--encrypt --preserve-metadata` continue to work.
+Decryption applies the authenticated metadata automatically. Linux restores
+only private owner read/write permissions, subject to the creation mask and
+any existing destination restrictions. Windows
 restores the time at filesystem precision and retains a private access control
 list. HardEncDec does not copy ownership, executable bits or ACLs.
 
@@ -156,11 +165,11 @@ signed Unix modification seconds (8 bytes), nanoseconds (4 bytes) and owner
 read/write flags (1 byte, read = 0x04 and write = 0x02). The tag covers the metadata,
 basename, contents and header.
 
-### Version 3
+### Version 3 (read only)
 
 The reader accepts the original layout of byte `03`, salt, IV, ciphertext and
 tag, with no additional authenticated data. The minimum size is 45 bytes. To
-migrate, decrypt with the original credentials and encrypt the result as v4.
+migrate, decrypt with the original credentials and encrypt the result as v5.
 Keep the v3 copy until you have verified recovery. For v1/v2 use the matching
 older application. Releases before 4.0 cannot read v4.
 
@@ -176,9 +185,11 @@ For approved replacements the final metadata check and rename are separate
 operations. Avoid concurrent edits or directory changes. These checks cannot
 guarantee a snapshot of a live file.
 
-A wrong password or damaged file leaves the destination unchanged. Ctrl+C
-requests cancellation and cleanup. If OpenSSL is deriving a key, cancellation
-waits for that call to finish. A forced stop can leave a scratch file containing
+A wrong password or damaged file leaves the destination unchanged. During key
+derivation, Ctrl+C exits the CLI with status 2, including when launched from the
+menu. It stops the OpenSSL worker before any scratch file is created. During
+streaming, Ctrl+C cancels the operation and removes its scratch file.
+An unhandled stop such as a power failure can leave a scratch file containing
 sensitive data, including unverified plaintext.
 HardEncDec warns about existing scratch files before writing.
 Remove abandoned scratch files privately after confirming no operation is running.
@@ -214,8 +225,9 @@ Alternatively open `HardEncDec.sln`. The MSBuild project expects static
 `C:\OpenSSL-Win32` and `x86`. Override these properties for your installation.
 
 For a quick check add `-R Quick` to the CTest command. The full suite uses
-production derivation settings and can take several minutes. It includes a v3
-fixture from commit `00abefe`, renamed files, Unicode, empty and chunk-boundary
+production derivation settings and can take several minutes. It includes v3
+and v4 fixtures from commits `00abefe` and `66e939d`, v5 length checks,
+directory permissions, maximum-length filenames, Unicode, empty and chunk-boundary
 sizes, wrong credentials, modified data, changes during processing, batch
 conflicts, interruption on Linux, and a 32 MiB metadata round trip. Use
 `-DBUILD_TESTING=OFF` to build without Python.

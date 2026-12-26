@@ -16,7 +16,7 @@ const int AES_IVLEN = 12;
 const int SALT_SIZE = 16;
 const int TAG_SIZE = 16;
 const size_t BUFFER_SIZE = 512 * 1024; // 512KB
-constexpr uint8_t FILE_VERSION = 4;
+constexpr uint8_t FILE_VERSION = 5;
 
 void generateRandomPassword(std::string& password, size_t length);
 
@@ -41,6 +41,7 @@ bool inputClosed();
 
 struct Cancelled {};
 void checkCancelled();
+void checkDerivationCancelled();
 std::string humanSize(uintmax_t bytes);
 class Progress {
     using Clock = std::chrono::steady_clock;

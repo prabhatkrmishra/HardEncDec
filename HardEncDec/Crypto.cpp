@@ -59,25 +59,22 @@ Cipher::Cipher(const format::Header& header, const SecureString& password, bool 
     }
 
     std::cout << "Deriving key..." << std::endl;
-    auto derive = [&]() {
-        if (!isInteractive()) return deriveKey(password, header);
-        const auto start = std::chrono::steady_clock::now();
-        auto pending = std::async(std::launch::async, [&]() { return deriveKey(password, header); });
-        while (pending.wait_for(std::chrono::seconds(1)) == std::future_status::timeout) {
-            try {
-                checkCancelled();
-            } catch (const Cancelled&) {
-                std::cout << "\rCancelling after key derivation..." << std::endl;
-                throw;
-            }
-            const auto elapsed = std::chrono::steady_clock::now() - start;
-            std::cout << "\rDeriving key... " << std::chrono::duration_cast<std::chrono::seconds>(elapsed).count()
-                      << " s" << std::flush;
+    const bool display = isInteractive();
+    const auto start = std::chrono::steady_clock::now();
+    auto nextUpdate = start + std::chrono::seconds(1);
+    auto pending = std::async(std::launch::async, [&]() { return deriveKey(password, header); });
+    while (pending.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout) {
+        checkDerivationCancelled();
+        const auto now = std::chrono::steady_clock::now();
+        if (display && now >= nextUpdate) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - start);
+            std::cout << "\rDeriving key... " << elapsed.count() << " s" << std::flush;
+            nextUpdate = start + elapsed + std::chrono::seconds(1);
         }
-        std::cout << "\r\033[2K" << std::flush;
-        return pending.get();
-    };
-    SecretBuffer key = derive();
+    }
+    if (display) std::cout << "\r\033[2K" << std::flush;
+    SecretBuffer key = pending.get();
+    checkDerivationCancelled();
     if (!EVP_CipherInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, key.data(), header.iv(), encrypt)) {
         handleOpenSSLError("Cipher initialization");
     }
