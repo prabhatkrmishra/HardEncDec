@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <cctype>
+#include <cstring>
+#include <optional>
 #include <filesystem>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -7,6 +9,8 @@
 #endif
 #include <windows.h>
 #else
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
@@ -125,6 +129,49 @@ bool isInteractive() {
 #endif
 }
 
+namespace {
+// Keep navigation events distinct from both UTF-8 bytes and EOF.
+enum Key { Ignore = 256, Left, Right, Home, End, Delete, WordLeft, WordRight };
+
+#ifndef _WIN32
+int escapeByte() {
+    pollfd fd{STDIN_FILENO, POLLIN, 0};
+    unsigned char byte;
+    return ::poll(&fd, 1, 100) > 0 && ::read(STDIN_FILENO, &byte, 1) == 1 ? byte : EOF;
+}
+
+// Consume the entire CSI or SS3 sequence. A trailing 'D' must never be
+// mistaken for a menu choice, and an isolated Escape must not block input.
+int escapeKey() {
+    int prefix = escapeByte();
+    if (prefix == 3 || prefix == 4 || prefix == '\n' || prefix == '\r') return prefix;
+    if (prefix != '[' && prefix != 'O') return Ignore;
+    std::string args;
+    for (;;) {
+        int ch = escapeByte();
+        if (ch < 0) return Ignore;
+        if (ch == 3 || ch == 4) return ch;
+        if (ch >= 0x20 && ch <= 0x3f) {
+            if (args.size() < 16) args += static_cast<char>(ch);
+            continue;
+        }
+        const bool ctrl = args == "1;5" || args == "5";
+        switch (ch) {
+        case 'D': return ctrl ? WordLeft : Left;
+        case 'C': return ctrl ? WordRight : Right;
+        case 'H': return Home;
+        case 'F': return End;
+        case '~':
+            if (args == "1" || args == "7") return Home;
+            if (args == "4" || args == "8") return End;
+            if (args == "3") return Delete;
+            return Ignore;
+        default: return Ignore;
+        }
+    }
+}
+#endif
+
 // Keep echo disabled for the entire prompt, including pasted passwords.
 class ConsoleInput {
 public:
@@ -161,28 +208,58 @@ public:
             return ch;
         }
 #ifdef _WIN32
-        if (pos == count) {
-            wchar_t units[2];
-            DWORD n;
-            if (!ReadConsoleW(handle, units, 1, &n, nullptr) || !n) return EOF;
-            if (units[0] >= 0xd800 && units[0] <= 0xdbff) {
-                if (!ReadConsoleW(handle, units + 1, 1, &n, nullptr) || !n) return EOF;
-                n = 2;
-            }
-            count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, units, n, bytes, sizeof(bytes), nullptr, nullptr);
-            if (!count) throw std::runtime_error("Invalid Unicode input");
-            pos = 0;
-        }
-        return static_cast<unsigned char>(bytes[pos++]);
+        return windowsKey();
 #else
         unsigned char ch;
-        return ::read(STDIN_FILENO, &ch, 1) == 1 ? ch : EOF;
+        if (::read(STDIN_FILENO, &ch, 1) != 1) return EOF;
+        return ch == 27 ? escapeKey() : ch;
 #endif
     }
 
 private:
     bool interactive = isInteractive();
 #ifdef _WIN32
+    KEY_EVENT_RECORD key{};
+    wchar_t high{};
+    // Read key events so navigation also works in consoles that don't
+    // translate arrow keys into VT escape sequences.
+    int windowsKey() {
+        if (pos < count) return static_cast<unsigned char>(bytes[pos++]);
+        for (;;) {
+            if (!key.wRepeatCount) {
+                INPUT_RECORD record;
+                DWORD n;
+                if (!ReadConsoleInputW(handle, &record, 1, &n) || !n) return EOF;
+                if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown) continue;
+                key = record.Event.KeyEvent;
+                if (!key.wRepeatCount) continue;
+            }
+            --key.wRepeatCount;
+            const bool ctrl = (key.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+            switch (key.wVirtualKeyCode) {
+            case VK_LEFT: return ctrl ? WordLeft : Left;
+            case VK_RIGHT: return ctrl ? WordRight : Right;
+            case VK_HOME: return Home;
+            case VK_END: return End;
+            case VK_DELETE: return Delete;
+            case VK_UP: case VK_DOWN: case VK_ESCAPE: return Ignore;
+            }
+            wchar_t ch = key.uChar.UnicodeChar;
+            if (!ch) continue;
+            if (ch >= 0xd800 && ch <= 0xdbff) {
+                high = ch;
+                continue;
+            }
+            wchar_t units[] = {high, ch};
+            int length = high ? 2 : 1;
+            high = 0;
+            count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, units + 2 - length,
+                length, bytes, sizeof(bytes), nullptr, nullptr);
+            if (!count) throw std::runtime_error("Invalid Unicode input");
+            pos = 1;
+            return static_cast<unsigned char>(bytes[0]);
+        }
+    }
     HANDLE handle = GetStdHandle(STD_INPUT_HANDLE);
     DWORD saved{};
     char bytes[4]{};
@@ -192,6 +269,107 @@ private:
 #endif
 };
 
+size_t previousChar(const std::string& text, size_t at) {
+    if (at) --at;
+    while (at && (text[at] & 0xc0) == 0x80) --at;
+    return at;
+}
+
+size_t nextChar(const std::string& text, size_t at) {
+    if (at < text.size()) ++at;
+    while (at < text.size() && (text[at] & 0xc0) == 0x80) ++at;
+    return at;
+}
+
+bool separator(char c) {
+    return c == ' ' || c == '/' || c == '\\';
+}
+
+void eraseRange(std::string& text, size_t first, size_t last) {
+    const size_t length = last - first;
+    if (!length) return;
+    // Wipe the stale bytes left at the end after shifting a password.
+    std::memmove(text.data() + first, text.data() + last, text.size() - last);
+    OPENSSL_cleanse(text.data() + text.size() - length, length);
+    text.resize(text.size() - length);
+}
+
+size_t terminalColumns() {
+#ifdef _WIN32
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
+        return info.srWindow.Right - info.srWindow.Left + 1;
+    }
+#else
+    winsize size{};
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col) return size.ws_col;
+#endif
+    return 80;
+}
+
+// Keep the editable portion on one row. A UTF-8 character takes at most
+// its byte count in columns. Let the terminal place the cursor for wide
+// characters by saving its position before printing the text to the right.
+class LineDisplay {
+public:
+    LineDisplay(const std::string& prompt, bool masked) : masked(masked) {
+        const size_t columns = terminalColumns();
+        if (prompt.size() + 12 > columns) {
+            std::cout << prompt << '\n';
+        } else {
+            label = prompt;
+        }
+        width = std::max<size_t>(columns, 8) - label.size() - 3;
+        std::cout << label << std::flush;
+    }
+
+    void draw(const std::string& text, size_t cursor, size_t appended) {
+        // Keep ordinary typing and pastes cheap until the line must scroll.
+        if (appended && !start && text.size() <= width) {
+            if (masked) std::cout << '*';
+            else std::cout.write(text.data() + cursor - appended, appended);
+            std::cout.flush();
+            return;
+        }
+        std::string stars;
+        if (masked) {
+            size_t before = 0;
+            for (size_t i = 0; i < text.size(); i = nextChar(text, i)) {
+                stars += '*';
+                if (i < cursor) ++before;
+            }
+            cursor = before;
+        }
+        const auto& line = masked ? stars : text;
+        if (line.size() <= width) start = 0;
+        // Include the whole character under the cursor even at the right edge.
+        if (start > cursor || nextChar(line, cursor) > start + width) {
+            const auto left = std::min(width / 2, width - 4);
+            start = cursor > left ? cursor - left : 0;
+            while (start < cursor && (line[start] & 0xc0) == 0x80) ++start;
+        }
+        size_t end = std::min(start + width, line.size());
+        while (end < line.size() && (line[end] & 0xc0) == 0x80) --end;
+
+        std::cout << "\r\033[2K" << label;
+        if (start) std::cout << '<';
+        std::cout.write(line.data() + start, cursor - start);
+        if (cursor < line.size()) {
+            std::cout << "\033[s";
+            std::cout.write(line.data() + cursor, end - cursor);
+            if (end < line.size()) std::cout << '>';
+            std::cout << "\033[u";
+        }
+        std::cout.flush();
+    }
+
+private:
+    bool masked;
+    std::string label;
+    size_t width, start = 0;
+};
+} // namespace
+
 static bool g_inputClosed = false;
 
 bool inputClosed() {
@@ -200,7 +378,8 @@ bool inputClosed() {
 
 int readImmediateKey() {
     ConsoleInput input;
-    int ch = input.next();
+    int ch;
+    do { ch = input.next(); } while (ch >= Ignore);
     if (ch == EOF || ch == 3 || ch == 4) {
         g_inputClosed = true;
         return -1;
@@ -211,8 +390,10 @@ int readImmediateKey() {
 bool readInputLine(std::string& out, const std::string& prompt, bool masked) {
     out.clear();
     ConsoleInput input;
-    std::cout << prompt << std::flush;
-    const bool echo = isInteractive();
+    std::optional<LineDisplay> display;
+    if (isInteractive()) display.emplace(prompt, masked);
+    else std::cout << prompt << std::flush;
+    size_t cursor = 0;
     for (;;) {
         int ch = input.next();
         if (ch == EOF || ch == 3 || ch == 4) {
@@ -224,41 +405,62 @@ bool readInputLine(std::string& out, const std::string& prompt, bool masked) {
             std::cout << std::endl;
             return true;
         }
-        if (ch == 8 || ch == 127) {
-            if (!out.empty()) {
-                auto start = out.size() - 1;
-                while (start && (out[start] & 0xc0) == 0x80) --start;
-                OPENSSL_cleanse(out.data() + start, out.size() - start);
-                out.resize(start);
-                if (echo && masked) std::cout << "\b \b" << std::flush;
-                if (echo && !masked) std::cout << "\r\033[2K" << prompt << out << std::flush;
+        if (display) {
+            switch (ch) {
+            case 1: ch = Home; break;   // Ctrl+A
+            case 2: ch = Left; break;   // Ctrl+B
+            case 5: ch = End; break;    // Ctrl+E
+            case 6: ch = Right; break;  // Ctrl+F
             }
-            continue;
         }
-
-        // Accept one complete UTF-8 scalar at a time. Reject invalid sequences
-        // rather than silently changing a path or the password bytes.
-        if (ch < 32 || (ch >= 128 && ch < 194) || ch > 244) {
-            g_inputClosed = true;
-            throw std::runtime_error("Unsupported control character or invalid UTF-8 input");
+        size_t appended = 0;
+        switch (ch) {
+        case Ignore: continue;
+        case Left: cursor = previousChar(out, cursor); break;
+        case Right: cursor = nextChar(out, cursor); break;
+        case Home: cursor = 0; break;
+        case End: cursor = out.size(); break;
+        case WordLeft:
+            while (cursor && separator(out[cursor - 1])) --cursor;
+            while (cursor && !separator(out[cursor - 1])) cursor = previousChar(out, cursor);
+            break;
+        case WordRight:
+            while (cursor < out.size() && !separator(out[cursor])) cursor = nextChar(out, cursor);
+            while (cursor < out.size() && separator(out[cursor])) ++cursor;
+            break;
+        case Delete:
+            eraseRange(out, cursor, nextChar(out, cursor));
+            break;
+        case 8: case 127: {
+            const auto before = previousChar(out, cursor);
+            eraseRange(out, before, cursor);
+            cursor = before;
+            break;
         }
-        const int length = ch < 128 ? 1 : ch < 224 ? 2 : ch < 240 ? 3 : 4;
-        const auto start = out.size();
-        out.push_back(static_cast<char>(ch));
-        for (int i = 1; i < length; ++i) {
-            int c = input.next();
-            if (c < 128 || c > 191 || (i == 1 && ((ch == 224 && c < 160) ||
-                (ch == 237 && c >= 160) || (ch == 240 && c < 144) || (ch == 244 && c >= 144)))) {
+        default: {
+            // Validate a complete UTF-8 scalar before inserting it at the cursor.
+            if (ch < 32 || (ch >= 128 && ch < 194) || ch > 244) {
                 g_inputClosed = true;
-                throw std::runtime_error("Invalid UTF-8 input");
+                throw std::runtime_error("Unsupported control character or invalid UTF-8 input");
             }
-            out.push_back(static_cast<char>(c));
+            const int length = ch < 128 ? 1 : ch < 224 ? 2 : ch < 240 ? 3 : 4;
+            char bytes[4] = {static_cast<char>(ch)};
+            for (int i = 1; i < length; ++i) {
+                int c = input.next();
+                if (c < 128 || c > 191 || (i == 1 && ((ch == 224 && c < 160) ||
+                    (ch == 237 && c >= 160) || (ch == 240 && c < 144) || (ch == 244 && c >= 144)))) {
+                    g_inputClosed = true;
+                    throw std::runtime_error("Invalid UTF-8 input");
+                }
+                bytes[i] = static_cast<char>(c);
+            }
+            if (cursor == out.size()) appended = length;
+            out.insert(cursor, bytes, length);
+            cursor += length;
+            OPENSSL_cleanse(bytes, sizeof(bytes));
         }
-        if (echo) {
-            if (masked) std::cout << '*';
-            else std::cout.write(out.data() + start, length);
-            std::cout.flush();
         }
+        if (display) display->draw(out, cursor, appended);
     }
 }
 

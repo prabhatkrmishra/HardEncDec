@@ -25,3 +25,9 @@
 - [x] Commit the implementation and fixes together.
 
 All six Linux test groups passed. The x64 cross-build ran key generation, v3 recovery and bidirectional v4 checks under Wine. Native Visual Studio Community and Explorer checks remain with the Windows build.
+
+## Phase 5 — Editing at the CLI prompt
+
+- [x] Add cursor movement and editing for interactive paths and masked passwords.
+- [x] Reread the editor, test terminal behavior and fix bugs before refreshing the Linux build.
+- [x] Commit the editor, fixes and regression coverage together.

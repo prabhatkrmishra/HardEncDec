@@ -89,21 +89,26 @@ class Quick(Case):
                 os.write(master, reply)
                 return text
             try:
-                prompt(b'Choose option', b'2')
-                prompt(b'Enter file path', 'caf🌱\x7fé\n'.encode())
-                text = prompt(b'[e/D/c]', b'd')
+                prompt(b'Choose option', b'\x1b[A2')
+                # Move across a multibyte character, remove it, and insert in the middle.
+                prompt(b'Enter file path', 'c🌱é\x1b[D\x7faf\x1b[C\n'.encode())
+                text = prompt(b'[e/D/c]', b'\x1b[Dd')
                 self.assertIn(b'\x1b[2K', text)
                 self.assertIn('Input: café'.encode(), text)
-                prompt(b'Output path', b'\n')
-                prompt(b'[p/k/f/c]', b'p')
-                prompt(b'Enter password', 'secret🍀\x7f\x03'.encode())
+                prompt(b'Output path', b'Xutput/ile\x1b[H\x1b[3~o\x1b[1;5Cf\x1b[F.txt'
+                       b'\x1b[1;5Dnew-\n')
+                text = prompt(b'[p/k/f/c]', b'p')
+                self.assertIn(b'Output: output/new-file.txt', text)
+                prompt(b'Enter password', 'secret🍀\x1b[D!\x1b[3~\x03'.encode())
                 out, _ = proc.communicate(timeout=10)
                 self.assertEqual(proc.returncode, 2, out)
                 self.assertEqual(termios.tcgetattr(slave), settings)
                 self.assertTrue(select.select([master], [], [], 1)[0])
                 text = os.read(master, 4096)
                 self.assertNotIn(b'secret', text)
-                self.assertIn(b'*******\b \b', text)
+                self.assertNotIn('🍀'.encode(), text)
+                self.assertIn(b'*******', text)
+                self.assertIn(b'\x1b[s*\x1b[u', text)
             finally:
                 if proc.poll() is None:
                     proc.kill()

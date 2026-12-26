@@ -25,6 +25,12 @@ supply a file as an argument or drop it onto the Windows executable.
 - V4 displays the original basename after verification. The name cannot direct
   where data gets written. V3 files have no original name to recover.
 
+At any interactive path or password prompt, use Left and Right to move the
+cursor. Home and End jump to either end. Ctrl+Left and Ctrl+Right move between
+words or path components. Backspace removes the character before the cursor,
+and Delete removes the one under it. Enter submits the entire line. Passwords
+stay masked during edits.
+
 The input stays in place after success. Encryption leaves the original plaintext
 on disk. Keep keys separate from encrypted files. A key file contains a plaintext
 password on its first line.
