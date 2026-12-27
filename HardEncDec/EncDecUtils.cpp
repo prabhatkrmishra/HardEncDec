@@ -748,40 +748,45 @@ void Progress::update(std::streamsize current, std::streamsize total, const std:
     const double seconds = std::chrono::duration<double>(now - start).count();
     const double rate = seconds > 0 ? current / seconds : 0;
     const double fraction = total ? std::clamp(static_cast<double>(current) / total, 0.0, 1.0) : 1.0;
-    const int percent = static_cast<int>(fraction * 100);
+    const bool complete = current == total;
+    const int percent = complete ? 100 : std::min(99, static_cast<int>(fraction * 100));
+    const std::string sizes = humanSize(current) + " / " + humanSize(total);
+    std::ostringstream speed;
+    speed << std::fixed << std::setprecision(1) << rate / 1e6 << " MB/s";
     if (!interactive) {
-        std::ostringstream line;
-        line << operation << " " << percent << "% | "
-             << humanSize(current) << " / " << humanSize(total) << " | "
-             << std::fixed << std::setprecision(1) << rate / 1e6 << " MB/s";
-        if (rate && current != total) line << " | ETA " << (total - current) / rate << " s";
-        std::cout << line.str();
-        if (current == total) std::cout << '\n';
+        std::cout << operation << " " << percent << "% | " << sizes << " | " << speed.str() << '\n';
         flushOutput();
         return;
     }
 
-    std::ostringstream stats;
-    stats << std::setw(3) << percent << "%  "
-          << humanSize(current) << " / " << humanSize(total) << "  "
-          << std::fixed << std::setprecision(1) << rate / 1e6 << " MB/s";
-    if (rate && current != total) stats << "  ETA " << formatDuration((total - current) / rate);
-    const std::string statsText = stats.str();
-
-    const size_t cols = terminalWidth();
-    const size_t fixedWidth = operation.size() + 2 + statsText.size() + 4;
-    const size_t barWidth = cols > fixedWidth + 10 ? std::min<size_t>(28, cols - fixedWidth - 1) : 0;
-
-    std::cout << style::clearLine << style::bold(operation) << "  ";
-    if (barWidth) {
-        std::cout << style::progressBar(fraction, barWidth, current == total) << "  ";
-    }
-    std::cout << statsText;
-    if (current == total) {
-        std::cout << '\n';
-        activeLine = false;
+    const size_t width = style::lineWidth();
+    std::string stats = std::to_string(percent) + "%";
+    std::cout << style::clearLine;
+    if (width < stats.size()) {
+        std::cout << (complete ? '+' : '.');
+    } else if (width < operation.size() + 2 + 4) {
+        std::cout << stats;
     } else {
-        activeLine = true;
+        // Budget the plain ASCII fields before adding colors or the bar.
+        const size_t available = width - operation.size() - 2;
+        stats.insert(0, 4 - stats.size(), ' ');
+        auto append = [&](const std::string& field) {
+            if (stats.size() + 2 + field.size() <= available) stats += "  " + field;
+        };
+        append(sizes);
+        append(speed.str());
+        if (rate && !complete) append("ETA " + formatDuration((total - current) / rate));
+
+        std::cout << style::bold(operation) << "  ";
+        const size_t remaining = available - stats.size();
+        // Two brackets and two spaces surround the bar.
+        if (remaining >= 14) {
+            const size_t barWidth = std::min<size_t>(28, remaining - 4);
+            std::cout << style::progressBar(fraction, barWidth, complete) << "  ";
+        }
+        std::cout << stats;
     }
+    activeLine = !complete;
+    if (complete) std::cout << '\n';
     flushOutput();
 }

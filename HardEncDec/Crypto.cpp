@@ -82,8 +82,7 @@ Cipher::Cipher(const format::Header& header, const SecureString& password, bool 
         const auto now = std::chrono::steady_clock::now();
         if (display && now >= nextUpdate) {
             const double elapsed = std::chrono::duration<double>(now - start).count();
-            std::cout << style::clearLine << style::spinnerFrame(frame++)
-                      << " Deriving key... " << style::dim(formatDuration(elapsed)) << std::flush;
+            std::cout << style::clearLine << style::derivationLine(frame++, elapsed) << std::flush;
             nextUpdate = now + std::chrono::milliseconds(100);
         }
     }

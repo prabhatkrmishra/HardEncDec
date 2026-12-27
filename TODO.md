@@ -124,9 +124,9 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Commit the terminal checks and tests together.
 
 ## 3 — Narrow terminal layouts
-- [ ] Fit progress updates, the spinner and the fallback banner to the available columns.
-- [ ] Reread the rendering code, test narrow and resized terminals and normal output, and fix any issues.
-- [ ] Commit the layout changes and tests together.
+- [x] Fit progress updates, the spinner and the fallback banner to the available columns.
+- [x] Reread the rendering code, test narrow and resized terminals and normal output, and fix any issues.
+- [x] Commit the layout changes and tests together.
 
 ## 4 — CLI examples
 - [ ] Correct the password and key examples so recovery uses the matching credentials and keeps existing files.

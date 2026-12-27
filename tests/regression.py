@@ -40,15 +40,18 @@ class Case(unittest.TestCase):
         self.assertEqual(list(self.root.rglob('*.hedtmp')), [])
 
     def terminal(self, columns=80, rows=24):
-        import fcntl
         import pty
-        import struct
-        import termios
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
+        self.resize_terminal(slave, columns, rows)
         return master, slave
+
+    def resize_terminal(self, fd, columns, rows=24):
+        import fcntl
+        import struct
+        import termios
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
 
     def read_available(self, fd):
         import select
@@ -194,6 +197,25 @@ class Quick(Case):
         self.call('--encrypt', '--password', 'input', data=b'one\ntwo\n', status=1)
         self.call('--encrypt', '--password', 'input', data=b'\xf0\x80\x80\x80\n', status=1)
         self.assertEqual(self.key.read_bytes(), TEST_KEY)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
+    def test_terminal_banner_width(self):
+        env = dict(os.environ, TERM='xterm', NO_COLOR='1', LC_ALL='C')
+        master, slave = self.terminal()
+        for columns in (1, 2, 10, 16, 26, 40, 48, 80):
+            with self.subTest(columns=columns):
+                self.resize_terminal(slave, columns)
+                # Select a section and let EOF cancel the prompt.
+                result = subprocess.run([EXE], input=b'1', cwd=self.root, stdout=slave,
+                                        stderr=slave, env=env, timeout=5)
+                self.assertEqual(result.returncode, 2)
+                text = self.read_available(master)
+                banner = text.split(b'\r\n\r\n', 1)[0].splitlines()
+                width = max(1, columns - 1)
+                self.assertTrue(banner[0].startswith(b'HardEncDec'[:width]))
+                self.assertEqual(banner[-1], b'=' * min(43, width))
+                self.assertTrue(all(len(line) <= width for line in banner), banner)
+                self.assertIn(b'-' * min(48, width), text.splitlines())
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
     def test_plain_terminal_prompts(self):
@@ -673,6 +695,42 @@ class Batch(Case):
 
 
 class Metadata(Case):
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
+    def test_narrow_progress(self):
+        import select
+        source = self.root / 'sample'
+        with source.open('wb') as stream:
+            stream.truncate(4 * BLOCK)
+        master, slave = self.terminal(columns=12)
+        env = dict(os.environ, TERM='xterm', NO_COLOR='1', LC_ALL='C')
+        clear = b'\r\x1b[2K'
+        with subprocess.Popen([EXE, '--encrypt', *KEY, source], cwd=self.root, env=env,
+                              stdin=subprocess.DEVNULL, stdout=slave, stderr=slave) as proc:
+            try:
+                text = self.read_until(proc, master, clear)
+                text += self.read_until(proc, master, clear)
+                frame = text.split(clear)[1]
+                self.assertTrue(0 < len(frame) < 12, frame)
+                self.resize_terminal(slave, 40)
+                self.read_until(proc, master, b'Deriving key...')
+                deadline = time.monotonic() + 420
+                text = b''
+                while proc.poll() is None:
+                    self.assertLess(time.monotonic(), deadline)
+                    if select.select([master], [], [], 0.1)[0]:
+                        text += os.read(master, 4096)
+                text += self.read_available(master)
+                self.assertEqual(proc.returncode, 0, text)
+                lines = [part.split(b'\r\n', 1)[0] for part in text.split(clear)
+                         if part.startswith(b'Encryption ')]
+                self.assertGreaterEqual(len(lines), 2, lines)
+                self.assertIn(b'25%', lines[0])
+                self.assertIn(b'100%', lines[-1])
+                self.assertTrue(all(len(line) < 40 for line in lines), lines)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
     @unittest.skipUnless(os.name == 'posix', 'POSIX permissions')
     def test_unreadable_output_warning(self):
         source = self.root / 'sample'

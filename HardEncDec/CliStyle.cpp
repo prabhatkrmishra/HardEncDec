@@ -195,19 +195,24 @@ std::string boldCyan(std::string_view text, bool errorStream) {
     return wrapAnsi("1;36", text, errorStream);
 }
 
-std::string rule(size_t width) {
+size_t lineWidth() {
+    // Leave the last column free on terminals that wrap immediately.
     const size_t cols = terminalWidth();
-    const size_t capped = cols > 2 ? std::min(width, cols - 1) : width;
-    const size_t count = std::max<size_t>(1, capped);
+    return cols > 1 ? cols - 1 : 1;
+}
+
+std::string rule(size_t width) {
+    const size_t count = std::min(width, lineWidth());
     const std::string_view glyph = supportsUnicode() ? "\xe2\x94\x80" : "-"; // ─
     return dim(repeatGlyph(glyph, count));
 }
 
 std::string banner(std::string_view title, std::string_view subtitle) {
     std::string out;
+    const size_t width = lineWidth();
     // Inner width: "  " + title + "  ·  " + subtitle + "  "
     const size_t innerWidth = 2 + title.size() + 5 + subtitle.size() + 2;
-    const bool fitsBox = terminalWidth() >= innerWidth + 2;
+    const bool fitsBox = width >= innerWidth + 2;
     if (supportsUnicode() && supportsColor() && fitsBox) {
         const std::string bar = repeatGlyph("\xe2\x94\x80", innerWidth); // ─
         out.append(cyan("\xe2\x95\xad" + bar + "\xe2\x95\xae")).push_back('\n');
@@ -220,8 +225,13 @@ std::string banner(std::string_view title, std::string_view subtitle) {
            .push_back('\n');
         out.append(cyan("\xe2\x95\xb0" + bar + "\xe2\x95\xaf")).append("\n\n");
     } else {
-        out.append(title).append(" | ").append(subtitle).push_back('\n');
-        out.append("===========================================\n\n");
+        // Both labels are ASCII. Drop the version before cutting the name.
+        if (title.size() > width) title = title.substr(0, title.find(' '));
+        out.append(title.substr(0, width));
+        if (title.size() + 3 + subtitle.size() <= width) out.append(" | ").append(subtitle);
+        else if (subtitle.size() <= width) out.append("\n").append(subtitle);
+        out.push_back('\n');
+        out.append(std::min<size_t>(43, width), '=').append("\n\n");
     }
     return out;
 }
@@ -247,6 +257,21 @@ std::string spinnerFrame(size_t index) {
     const char* const* frames = unicode ? utf8Frames : asciiFrames;
     const size_t count = unicode ? 10 : 4;
     return cyan(frames[index % count]);
+}
+
+std::string derivationLine(size_t frame, double elapsed) {
+    const size_t width = lineWidth();
+    const std::string duration = formatDuration(elapsed);
+    constexpr std::string_view label = " Deriving key...";
+    std::string line = spinnerFrame(frame);
+    // The frame occupies one cell, regardless of ANSI styling or UTF-8 bytes.
+    if (1 + label.size() <= width) {
+        line.append(label);
+        if (2 + label.size() + duration.size() <= width) line += " " + dim(duration);
+    } else if (2 + duration.size() <= width) {
+        line += " " + dim(duration);
+    }
+    return line;
 }
 
 std::string progressBar(double fraction, size_t width, bool complete) {

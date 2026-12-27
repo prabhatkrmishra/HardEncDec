@@ -25,11 +25,13 @@ std::string yellow(std::string_view text, bool errorStream = false);
 std::string cyan(std::string_view text, bool errorStream = false);
 std::string boldCyan(std::string_view text, bool errorStream = false);
 
+size_t lineWidth();
 std::string rule(size_t width = 48);
 std::string banner(std::string_view title, std::string_view subtitle);
 std::string section(std::string_view title, size_t width = 48);
 std::string field(std::string_view label, std::string_view value, int width);
 std::string spinnerFrame(size_t index);
+std::string derivationLine(size_t frame, double elapsed);
 std::string progressBar(double fraction, size_t width, bool complete);
 
 inline constexpr std::string_view clearLine = "\r\033[2K";
