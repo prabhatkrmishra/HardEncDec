@@ -63,7 +63,7 @@ password on its first line.
 | `--restore-name` | Restore authenticated v4/v5 basename in input's folder | Requires `--decrypt`; rejects `--output`, `--overwrite`, and v3 |
 | `--recursive` | Traverse directories (skips links, `.key`, `.hedtmp`) | Requires an explicit operation; rejects `--output`, `--overwrite` |
 | `--expected-size BYTES` | Check original plaintext byte count (nonnegative integer) | Single non-recursive `--decrypt`, `--verify`, or `--info` input |
-| `--max-password-bytes N` | Reject UTF-8 passwords longer than `N` bytes (up to `INT_MAX`) | Requires `--password`; rejected with `--info` |
+| `--max-password-bytes N` | Reject UTF-8 passwords longer than `N` bytes | Requires `--password` and a positive limit up to `INT_MAX` |
 | `--preserve-metadata` | Compatibility flag (v5 always stores metadata) | Allowed only with `--encrypt` |
 | `--` | Treat all remaining arguments as literal file paths | Use before filenames starting with `--` |
 | `--version` | Print version and exit | Standalone flag |
@@ -79,38 +79,56 @@ Piped and redirected output stays plain.
 
 ### Single-file examples
 
-```sh
-# Generate a key file (defaults to password.key if --output is omitted)
-HardEncDec --generate-key
-HardEncDec --generate-key --output personal.key
+Start each workflow in a fresh folder containing `notes.txt`. Encryption leaves
+the original in place. With `--unique`, decryption saves a second copy as
+`notes (1).txt` if `notes.txt` already exists.
 
-# Encrypt and decrypt with a key file (renaming the encrypted file is safe)
+#### Using a key file
+
+Keep `personal.key` for verification and recovery, even after renaming the
+encrypted file. To use the default key name, run `HardEncDec --generate-key`
+and use `--key-file password.key` in the remaining commands.
+
+```sh
+HardEncDec --generate-key --output personal.key
 HardEncDec --encrypt --key-file personal.key "notes.txt"
 mv notes.txt.enc backup.bin
 HardEncDec --info backup.bin
 HardEncDec --verify --key-file personal.key backup.bin
 HardEncDec --decrypt --key-file personal.key --output recovered.txt backup.bin
 
-# Encrypt and decrypt by typing a password
-HardEncDec --encrypt --password notes.txt
-HardEncDec --decrypt --password backup.bin
+# Restore the original name and number any conflict
+HardEncDec --decrypt --key-file personal.key --restore-name --unique backup.bin
+```
 
+#### Using a typed password
+
+Enter the same password for both commands. The optional byte limit counts UTF-8
+bytes and applies to the command that sets it.
+
+```sh
+HardEncDec --encrypt --password --max-password-bytes 128 notes.txt
+HardEncDec --decrypt --password --unique notes.txt.enc
+```
+
+### Other options
+
+These are independent examples. Substitute your own file paths, key and known
+original byte count where needed.
+
+```sh
 # Compatibility flag (v5 always stores modification time and owner r/w flags)
 HardEncDec --encrypt --preserve-metadata --key-file personal.key notes.txt
 
-# Control output conflicts and naming
+# Replace out.enc only if you intend to discard its previous contents
 HardEncDec --encrypt --key-file personal.key --output out.enc --overwrite notes.txt
+# Keep existing encrypted files and number the new one
 HardEncDec --encrypt --key-file personal.key --unique notes.txt
-HardEncDec --decrypt --key-file personal.key --restore-name backup.bin
-HardEncDec --decrypt --key-file personal.key --restore-name --unique backup.bin
 
-# Enforce a password byte limit (UTF-8 bytes)
-HardEncDec --encrypt --password --max-password-bytes 128 notes.txt
-
-# Verify, inspect, or decrypt v3/v4 with a known original byte count
-HardEncDec --info --expected-size 12345 backup.bin
-HardEncDec --verify --expected-size 12345 --key-file personal.key backup.bin
-HardEncDec --decrypt --expected-size 12345 --key-file personal.key backup.bin
+# For an older backup, substitute its known plaintext size and matching key
+HardEncDec --info --expected-size 12345 legacy.bin
+HardEncDec --verify --expected-size 12345 --key-file personal.key legacy.bin
+HardEncDec --decrypt --expected-size 12345 --key-file personal.key --unique legacy.bin
 
 # Filenames starting with two hyphens
 HardEncDec --encrypt --password -- --notes.txt
@@ -125,20 +143,24 @@ HardEncDec --help
 
 ### Redirected password input (scripts)
 
-When redirecting stdin with `--password`, specify the operation and supply two
-matching UTF-8 lines for `--encrypt` or one line for `--decrypt`/`--verify`:
+When redirecting stdin with `--password`, specify the operation. Supply two
+matching UTF-8 lines for `--encrypt` and one line for `--decrypt` or `--verify`.
+Try either example with a fresh `notes.txt` and no existing `notes.txt.enc`.
+The sample password is for testing only. Avoid typing real passwords into
+commands that your shell may save in its history.
 
 ```sh
 # Bash / Linux / macOS
 printf 'my-pass\nmy-pass\n' | HardEncDec --encrypt --password notes.txt
-printf 'my-pass\n' | HardEncDec --decrypt --password notes.txt.enc
 printf 'my-pass\n' | HardEncDec --verify --password notes.txt.enc
+printf 'my-pass\n' | HardEncDec --decrypt --password --unique notes.txt.enc
 ```
 
 ```powershell
 # PowerShell (Windows)
-"my-pass`nmy-pass`n" | .\HardEncDec.exe --encrypt --password notes.txt
-"my-pass`n" | .\HardEncDec.exe --decrypt --password notes.txt.enc
+"my-pass`nmy-pass" | .\HardEncDec.exe --encrypt --password notes.txt
+"my-pass" | .\HardEncDec.exe --verify --password notes.txt.enc
+"my-pass" | .\HardEncDec.exe --decrypt --password --unique notes.txt.enc
 ```
 
 `--info` reads the **unverified** header without a password. `--verify`
@@ -166,21 +188,22 @@ explicit `--output` paths (combine it with `--unique` to number conflicts).
 
 ## Multiple files and folders
 
-Pass multiple paths and/or `--recursive` with an explicit operation. One
-password (asked once, confirmed once on `--encrypt`) or one key file applies to
-the entire batch:
+Pass multiple paths to process files together. Add `--recursive` and specify an
+operation to include folders. With `--encrypt`, `--decrypt` or `--verify`, the CLI
+uses one key file or asks for the password once per batch. Only encryption
+requires confirmation. Inspection with `--info` needs no credentials.
 
 ```sh
 # Multiple files with the same typed password
 HardEncDec --encrypt --password a.txt b.pdf "my notes.docx"
-HardEncDec --decrypt --password a.txt.enc b.pdf.enc
+HardEncDec --decrypt --password a.txt.enc b.pdf.enc "my notes.docx.enc"
 
 # Multiple files with the same key file
 HardEncDec --encrypt --key-file personal.key a.txt b.txt
 
-# Recursive folder operations
+# Start with plaintext files in backups and use the same password throughout
 HardEncDec --encrypt --password --recursive backups
-HardEncDec --verify --recursive --key-file personal.key backups
+HardEncDec --verify --recursive --password backups
 HardEncDec --info --recursive backups
 HardEncDec --decrypt --recursive --restore-name --password backups
 
@@ -194,9 +217,9 @@ printf 'my-pass\nmy-pass\n' | HardEncDec --encrypt --password file1.txt file2.tx
 HardEncDec a.txt b.txt
 ```
 
-With an explicit operation, one set of credentials applies to the batch. Files
-are processed one at a time. After the initial scan, a per-file error is reported and
-the remaining files can still succeed. Missing or changed inputs are rejected.
+Files are processed one at a time. After the initial scan, a per-file error
+is reported and the remaining files can still succeed. Missing or changed
+inputs are rejected.
 A changed batch key or failed password confirmation stops processing.
 Cancelling stops the batch and keeps completed outputs.
 Batch writes always number conflicts and reject `--output` and `--overwrite`.

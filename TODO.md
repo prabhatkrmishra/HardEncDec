@@ -129,6 +129,13 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Commit the layout changes and tests together.
 
 ## 4 — CLI examples
-- [ ] Correct the password and key examples so recovery uses the matching credentials and keeps existing files.
-- [ ] Reread the examples against the CLI, run the documented workflows, check recovered data, and fix any issues.
-- [ ] Commit the corrected examples and verification notes together.
+- [x] Correct the password and key examples so recovery uses the matching credentials and keeps existing files.
+- [x] Reread the examples against the CLI, run the documented workflows, check recovered data, and fix any issues.
+- [x] Commit the corrected examples and verification notes together.
+
+### CLI verification
+
+- All 36 Linux regression tests passed with the production settings. All 17 quick tests also passed under AddressSanitizer and UndefinedBehaviorSanitizer.
+- Terminal checks covered redirected passwords, invalid input during reveal, plain and colorless terminals, cancellation and resizing. A separate layout check covered widths from 1 to 128 columns.
+- The Bash, typed password, key file, multi-file and recursive examples recovered the original bytes without replacing the input files. The known-size example also passed with a v4 test file.
+- The PowerShell example's arguments and line endings passed with the Linux binary. Native Windows and PowerShell remain untested.
