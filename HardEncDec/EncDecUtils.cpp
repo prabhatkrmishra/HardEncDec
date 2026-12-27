@@ -345,7 +345,7 @@ void moveUp(size_t rows) {
 // immediately or only after receiving the next character.
 class LineDisplay {
 public:
-    LineDisplay(const std::string& prompt, bool masked) : masked(masked) {
+    LineDisplay(const std::string& prompt, bool password) : password(password) {
         if (prompt.size() + 12 > size.columns) std::cout << prompt << '\n';
         else label = prompt;
         std::cout << label << std::flush;
@@ -357,9 +357,27 @@ public:
         }
     }
 
-    void setMasked(bool hide) { masked = hide; }
+    ~LineDisplay() {
+        // Invalid input or a console error can interrupt a reveal before Enter.
+        if (revealed) {
+            clearRows();
+            std::cout.flush();
+        }
+    }
+
+    void toggleVisibility(const std::string& text, size_t cursor) {
+        revealed = !revealed;
+        draw(text, cursor, 0);
+    }
+
+    void finish(const std::string& text, size_t cursor) {
+        if (!revealed && cursor == text.size()) return;
+        revealed = false;
+        draw(text, text.size(), 0);
+    }
 
     void draw(const std::string& text, size_t cursor, size_t appended) {
+        const bool masked = password && !revealed;
         if (appended) {
             const auto glyph = masked ? std::string_view("*") :
                 std::string_view(text).substr(cursor - appended, appended);
@@ -374,8 +392,7 @@ public:
             return;
         }
 
-        // Construct only the visible representation. Never copy password
-        // bytes into the display buffer, even while inserting in the middle.
+        // Only copy password bytes into the display buffer during a reveal.
         std::string line = label;
         size_t caret = label.size();
         if (masked) {
@@ -406,9 +423,7 @@ public:
         const size_t last = std::min(starts.size(), first + size.rows);
         starts.push_back(line.size());
 
-        std::cout << '\r';
-        moveUp(row);
-        std::cout << "\033[2K\033[J";
+        clearRows();
         for (size_t i = first; i < last; ++i) {
             if (i != first) std::cout << "\r\n";
             std::cout.write(line.data() + starts[i], starts[i + 1] - starts[i]);
@@ -426,8 +441,15 @@ public:
     }
 
 private:
+    void clearRows() const {
+        std::cout << '\r';
+        moveUp(row);
+        std::cout << "\033[2K\033[J";
+    }
+
     const TerminalSize size = terminalSize();
-    bool masked;
+    const bool password;
+    bool revealed = false;
     std::string label;
     size_t row = 0, column = 0;
 };
@@ -462,7 +484,10 @@ public:
             std::sort(matches.begin(), matches.end());
             tail = suffix.size();
         }
-        if (matches.empty()) { std::cout << '\a' << std::flush; return; }
+        if (matches.empty()) {
+            if (isOutputInteractive()) std::cout << '\a' << std::flush;
+            return;
+        }
         text = matches[index];
         cursor = text.size() - tail;
         index = (index + 1) % matches.size();
@@ -495,35 +520,34 @@ bool readInputLine(std::string& out, const std::string& prompt, bool masked, siz
     out.clear();
     if (masked) out.reserve(256);
     ConsoleInput input;
+    const bool interactive = isInteractive();
+    // A terminal can feed a pipe or log. Keep editing the input, but never
+    // echo keystrokes or a revealed password into redirected output.
     std::optional<LineDisplay> display;
-    if (isInteractive()) display.emplace(prompt, masked);
+    if (interactive && isOutputInteractive()) display.emplace(prompt, masked);
     else std::cout << prompt;
     flushOutput();
     PathCompletion completion;
-    bool revealed = false;
     size_t cursor = 0;
     for (;;) {
         int ch = input.next();
         const bool cancelled = ch == EOF || ch == 3 || ch == 4;
-        const bool escape = display && ch == 27;
+        const bool escape = interactive && ch == 27;
         if (cancelled || escape || ch == '\r' || ch == '\n') {
-            if (revealed) display->setMasked(true);
-            if (display && (revealed || cursor != out.size())) display->draw(out, out.size(), 0);
+            if (display) display->finish(out, cursor);
             std::cout << std::endl;
             if (cancelled) g_inputClosed = true;
             return !cancelled && !escape;
         }
-        if (display) {
+        if (interactive) {
             if (ch == '\t' && !masked) {
                 completion.complete(out, cursor);
-                display->draw(out, cursor, 0);
+                if (display) display->draw(out, cursor, 0);
                 continue;
             }
             completion.reset();
             if (masked && ch == 18) { // Ctrl+R toggles visibility for this prompt.
-                revealed = !revealed;
-                display->setMasked(!revealed);
-                display->draw(out, cursor, 0);
+                if (display) display->toggleVisibility(out, cursor);
                 continue;
             }
             switch (ch) {
@@ -578,11 +602,6 @@ bool readInputLine(std::string& out, const std::string& prompt, bool masked, siz
             if (masked && limit && out.size() + length > limit) {
                 OPENSSL_cleanse(bytes, sizeof(bytes));
                 g_inputClosed = true;
-                if (revealed) {
-                    display->setMasked(true);
-                    display->draw(out, out.size(), 0);
-                    std::cout << std::endl;
-                }
                 throw std::runtime_error("Password exceeds the configured " + std::to_string(limit) + " byte limit");
             }
             if (cursor == out.size()) appended = length;

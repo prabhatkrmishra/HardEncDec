@@ -472,7 +472,9 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     SecureString& password = reuse ? *batch->password : local;
     if (options.password) {
         if (password.value.empty()) {
-            if (isInteractive()) std::cout << style::dim("Ctrl+R toggles password visibility. Esc cancels.") << '\n';
+            if (isInteractive() && isOutputInteractive()) {
+                std::cout << style::dim("Ctrl+R toggles password visibility. Esc cancels.") << '\n';
+            }
             // Never reuse a partial or unconfirmed password on the next file.
             if (!getPassword(label, local, encrypt, options.limit)) return false;
             if (reuse) {

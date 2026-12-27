@@ -36,8 +36,9 @@ words or path components. Backspace removes the character before the cursor,
 and Delete removes the one under it. Enter submits the entire line. Escape
 cancels the prompt. Paths accept matching single or double quotes. Tab cycles
 through matching paths. Passwords start masked on each prompt. Ctrl+R shows or
-hides the current password. Only reveal it in a private terminal, since terminal
-recorders may retain displayed text.
+hides the current password. Redirecting stdout disables the live editor display
+and Ctrl+R. Only reveal passwords in a private terminal, since terminal recorders
+may retain displayed text.
 
 The input stays in place after success. Encryption leaves the original plaintext
 on disk. Keep keys separate from encrypted files. A key file contains a plaintext

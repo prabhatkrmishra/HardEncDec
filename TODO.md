@@ -110,3 +110,25 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - Redirected input rejects Backspace and DEL. The CLI warns if the owner lacks read permission after a save. Recursive scans reject linked directory paths and skip exact reserved dotfiles.
 - All 30 Linux regression tests and 16 sanitizer reruns passed. The ZIP and MP4 recovered byte for byte with disposable key files and Unicode passwords. The v5 format remains compatible with 5.0.0.
 - Native Windows compilation and terminal behavior remain untested.
+
+# CLI review fixes
+
+## 1 — Passwords and redirected output
+- [x] Keep typed passwords and editor redraws out of redirected stdout while preserving terminal editing.
+- [x] Reread the input and display paths, test masking, reveal and cancellation with mixed streams, and fix any issues.
+- [x] Commit the password handling and regression tests together.
+
+## 2 — Terminal capabilities
+- [ ] Skip cursor controls and animations on terminals without escape sequence support, independently of color preferences.
+- [ ] Reread the capability checks and their callers, exercise plain and colorless terminals and cancellation, and fix any issues.
+- [ ] Commit the terminal checks and tests together.
+
+## 3 — Narrow terminal layouts
+- [ ] Fit progress updates, the spinner and the fallback banner to the available columns.
+- [ ] Reread the rendering code, test narrow and resized terminals and normal output, and fix any issues.
+- [ ] Commit the layout changes and tests together.
+
+## 4 — CLI examples
+- [ ] Correct the password and key examples so recovery uses the matching credentials and keeps existing files.
+- [ ] Reread the examples against the CLI, run the documented workflows, check recovered data, and fix any issues.
+- [ ] Commit the corrected examples and verification notes together.

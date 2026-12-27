@@ -39,6 +39,17 @@ class Case(unittest.TestCase):
     def assert_clean(self):
         self.assertEqual(list(self.root.rglob('*.hedtmp')), [])
 
+    def read_until(self, proc, fd, marker):
+        import select
+        deadline = time.monotonic() + 10
+        text = b''
+        while marker not in text:
+            self.assertIsNone(proc.poll(), text)
+            self.assertLess(time.monotonic(), deadline, text)
+            if select.select([fd], [], [], 0.1)[0]:
+                text += os.read(fd, 4096)
+        return text
+
     def call(self, *args, data=b'', status=0):
         result = subprocess.run([EXE, *args], cwd=self.root, input=data,
                                 capture_output=True, timeout=420)
@@ -167,6 +178,55 @@ class Quick(Case):
         self.assertEqual(self.key.read_bytes(), TEST_KEY)
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
+    def test_terminal_password_with_redirected_stdout(self):
+        import pty
+        import termios
+        (self.root / 'sample').write_bytes(b'example')
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        settings = termios.tcgetattr(slave)
+        with subprocess.Popen([EXE, '--encrypt', '--password', 'sample'], cwd=self.root,
+                              stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                log = self.read_until(proc, proc.stdout.fileno(), b'Enter password')
+                os.write(master, b'privateX\x08\x12-value\n')
+                log += self.read_until(proc, proc.stdout.fileno(), b'Confirm password')
+                os.write(master, b'\x12private-value\x1b')
+                out, err = proc.communicate(timeout=10)
+                log += out + err
+                self.assertEqual(proc.returncode, 2, log)
+                self.assertEqual(termios.tcgetattr(slave), settings)
+                for token in (b'private', b'value', b'*', b'\x1b', b'Ctrl+R', b'Deriving key'):
+                    self.assertNotIn(token, log)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
+    def test_invalid_input_clears_revealed_password(self):
+        import pty
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        (self.root / 'sample').write_bytes(b'example')
+        with subprocess.Popen([EXE, '--encrypt', '--password', 'sample'], cwd=self.root,
+                              stdin=slave, stdout=slave, stderr=slave) as proc:
+            try:
+                self.read_until(proc, master, b'Enter password')
+                os.write(master, b'private\x12')
+                self.read_until(proc, master, b'private')
+                os.write(master, b'\xff')
+                self.assertEqual(proc.wait(timeout=10), 1)
+                text = os.read(master, 4096)
+                self.assertIn(b'\x1b[2K', text)
+                self.assertIn(b'invalid UTF-8', text)
+                self.assertNotIn(b'private', text)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
     def test_terminal_editing(self):
         import fcntl
         import pty
@@ -184,13 +244,7 @@ class Quick(Case):
         settings = termios.tcgetattr(slave)
         with subprocess.Popen([EXE], cwd=self.root, stdin=slave, stdout=slave, stderr=slave) as proc:
             def prompt(marker, reply):
-                deadline = time.monotonic() + 10
-                text = b''
-                while marker not in text:
-                    self.assertIsNone(proc.poll(), text)
-                    self.assertLess(time.monotonic(), deadline, text)
-                    if select.select([master], [], [], 0.1)[0]:
-                        text += os.read(master, 4096)
+                text = self.read_until(proc, master, marker)
                 os.write(master, reply)
                 return text
             try:
