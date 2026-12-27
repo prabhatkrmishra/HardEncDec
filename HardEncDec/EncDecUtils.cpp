@@ -366,6 +366,7 @@ public:
     }
 
     void toggleVisibility(const std::string& text, size_t cursor) {
+        if (!ansi) return;
         revealed = !revealed;
         draw(text, cursor, 0);
     }
@@ -377,6 +378,15 @@ public:
     }
 
     void draw(const std::string& text, size_t cursor, size_t appended) {
+        // A plain terminal cannot erase a revealed password. Keep it hidden
+        // and show path corrections on a new line instead of moving the cursor.
+        if (!ansi) {
+            if (password) return;
+            if (appended) std::cout << std::string_view(text).substr(cursor - appended, appended);
+            else std::cout << '\n' << label << text;
+            std::cout.flush();
+            return;
+        }
         const bool masked = password && !revealed;
         if (appended) {
             const auto glyph = masked ? std::string_view("*") :
@@ -448,6 +458,7 @@ private:
     }
 
     const TerminalSize size = terminalSize();
+    const bool ansi = supportsAnsi();
     const bool password;
     bool revealed = false;
     std::string label;
@@ -485,7 +496,7 @@ public:
             tail = suffix.size();
         }
         if (matches.empty()) {
-            if (isOutputInteractive()) std::cout << '\a' << std::flush;
+            if (supportsAnsi()) std::cout << '\a' << std::flush;
             return;
         }
         text = matches[index];

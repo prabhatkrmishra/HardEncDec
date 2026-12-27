@@ -48,7 +48,7 @@ void flushOutput();
 std::string humanSize(uintmax_t bytes);
 class Progress {
     using Clock = std::chrono::steady_clock;
-    const bool interactive = isOutputInteractive();
+    const bool interactive = supportsAnsi();
     const Clock::time_point start = Clock::now();
     Clock::time_point last{};
     bool activeLine = false;

@@ -9,6 +9,7 @@
 
 bool isOutputInteractive();
 bool isErrorInteractive();
+bool supportsAnsi(bool errorStream = false);
 bool supportsColor(bool errorStream = false);
 bool supportsUnicode();
 size_t terminalWidth();

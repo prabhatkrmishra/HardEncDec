@@ -98,17 +98,23 @@ bool isErrorInteractive() {
 #endif
 }
 
-bool supportsColor(bool errorStream) {
+bool supportsAnsi(bool errorStream) {
 #ifdef _WIN32
     DWORD mode{};
     const HANDLE handle = GetStdHandle(errorStream ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
-    if (!GetConsoleMode(handle, &mode) || !(mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING)) return false;
+    constexpr DWORD required = ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    if (!GetConsoleMode(handle, &mode) || (mode & required) != required) return false;
 #else
     if (errorStream ? !isErrorInteractive() : !isOutputInteractive()) return false;
 #endif
-    if (const auto noColor = envVar("NO_COLOR"); noColor && !noColor->empty()) return false;
-    if (const auto term = envVar("TERM"); term && *term == "dumb") return false;
-    return true;
+    const auto term = envVar("TERM");
+    return !term || *term != "dumb";
+}
+
+bool supportsColor(bool errorStream) {
+    if (!supportsAnsi(errorStream)) return false;
+    const auto noColor = envVar("NO_COLOR");
+    return !noColor || noColor->empty();
 }
 
 bool supportsUnicode() {

@@ -39,6 +39,24 @@ class Case(unittest.TestCase):
     def assert_clean(self):
         self.assertEqual(list(self.root.rglob('*.hedtmp')), [])
 
+    def terminal(self, columns=80, rows=24):
+        import fcntl
+        import pty
+        import struct
+        import termios
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
+        return master, slave
+
+    def read_available(self, fd):
+        import select
+        text = b''
+        while select.select([fd], [], [], 0)[0]:
+            text += os.read(fd, 4096)
+        return text
+
     def read_until(self, proc, fd, marker):
         import select
         deadline = time.monotonic() + 10
@@ -178,13 +196,63 @@ class Quick(Case):
         self.assertEqual(self.key.read_bytes(), TEST_KEY)
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
+    def test_plain_terminal_prompts(self):
+        (self.root / 'sample').write_bytes(V3)
+        master, slave = self.terminal()
+        with subprocess.Popen([EXE], cwd=self.root, env=dict(os.environ, TERM='dumb'),
+                              stdin=slave, stdout=slave, stderr=slave) as proc:
+            try:
+                text = b''
+                for prompt, keys in [(b'Choose option', b'2'), (b'Enter file path', b'sampX\x08le\n'),
+                                     (b'[e/D/c]', b'v'), (b'[p/k/f/c]', b'p'),
+                                     (b'Enter password', b'private\x12X\x08\x03')]:
+                    text += self.read_until(proc, master, prompt)
+                    os.write(master, keys)
+                self.assertEqual(proc.wait(timeout=10), 2)
+                text += self.read_available(master)
+                self.assertIn(b'Input: sample', text)
+                for token in (b'\x1b', b'private', b'Ctrl+R'):
+                    self.assertNotIn(token, text)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
+    def test_derivation_terminal_controls(self):
+        import signal
+        (self.root / 'sample').write_bytes(b'example')
+        for term, no_color in [('dumb', ''), ('xterm', '1'), ('xterm', '')]:
+            with self.subTest(term=term, no_color=no_color):
+                master, slave = self.terminal()
+                env = dict(os.environ, TERM=term, NO_COLOR=no_color)
+                with subprocess.Popen([EXE, '--encrypt', '--password', 'sample'], cwd=self.root,
+                                      stdin=subprocess.PIPE, stdout=slave, stderr=slave, env=env) as proc:
+                    try:
+                        proc.stdin.write(b'example\nexample\n')
+                        proc.stdin.flush()
+                        text = self.read_until(proc, master, b'Deriving key...')
+                        proc.send_signal(signal.SIGINT)
+                        self.assertEqual(proc.wait(timeout=3), 2)
+                        text += self.read_available(master)
+                        self.assertIn(b'Cancelled.', text)
+                        if term == 'dumb':
+                            self.assertNotIn(b'\x1b', text)
+                            self.assertEqual(text.count(b'Deriving key...'), 1)
+                        else:
+                            self.assertIn(b'\x1b[2K', text)
+                            if no_color:
+                                self.assertNotRegex(text, rb'\x1b\[[0-9;]*m')
+                            else:
+                                self.assertIn(b'\x1b[33mCancelled.', text)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
     def test_terminal_password_with_redirected_stdout(self):
-        import pty
         import termios
         (self.root / 'sample').write_bytes(b'example')
-        master, slave = pty.openpty()
-        self.addCleanup(os.close, master)
-        self.addCleanup(os.close, slave)
+        master, slave = self.terminal()
         settings = termios.tcgetattr(slave)
         with subprocess.Popen([EXE, '--encrypt', '--password', 'sample'], cwd=self.root,
                               stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
@@ -205,20 +273,17 @@ class Quick(Case):
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
     def test_invalid_input_clears_revealed_password(self):
-        import pty
-        master, slave = pty.openpty()
-        self.addCleanup(os.close, master)
-        self.addCleanup(os.close, slave)
+        master, slave = self.terminal()
         (self.root / 'sample').write_bytes(b'example')
         with subprocess.Popen([EXE, '--encrypt', '--password', 'sample'], cwd=self.root,
-                              stdin=slave, stdout=slave, stderr=slave) as proc:
+                              env=dict(os.environ, TERM='xterm'), stdin=slave, stdout=slave, stderr=slave) as proc:
             try:
                 self.read_until(proc, master, b'Enter password')
                 os.write(master, b'private\x12')
                 self.read_until(proc, master, b'private')
                 os.write(master, b'\xff')
                 self.assertEqual(proc.wait(timeout=10), 1)
-                text = os.read(master, 4096)
+                text = self.read_available(master)
                 self.assertIn(b'\x1b[2K', text)
                 self.assertIn(b'invalid UTF-8', text)
                 self.assertNotIn(b'private', text)
@@ -228,21 +293,16 @@ class Quick(Case):
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux terminal')
     def test_terminal_editing(self):
-        import fcntl
-        import pty
         import select
-        import struct
         import termios
         (self.root / 'sample file').write_bytes(V3)
         prefix = 'a' * 25
         (self.root / 'output').mkdir()
         (self.root / (prefix + 'café')).write_bytes(V3)
-        master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 12, 26, 0, 0))
-        self.addCleanup(os.close, master)
-        self.addCleanup(os.close, slave)
+        master, slave = self.terminal(columns=26, rows=12)
         settings = termios.tcgetattr(slave)
-        with subprocess.Popen([EXE], cwd=self.root, stdin=slave, stdout=slave, stderr=slave) as proc:
+        with subprocess.Popen([EXE], cwd=self.root, env=dict(os.environ, TERM='xterm'),
+                              stdin=slave, stdout=slave, stderr=slave) as proc:
             def prompt(marker, reply):
                 text = self.read_until(proc, master, marker)
                 os.write(master, reply)

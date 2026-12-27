@@ -68,7 +68,7 @@ Cipher::Cipher(const format::Header& header, const SecureString& password, bool 
         throw std::runtime_error("[ERROR] Failed to create cipher context");
     }
 
-    const bool display = isOutputInteractive();
+    const bool display = supportsAnsi();
     if (!display) {
         std::cout << "Deriving key...\n";
         flushOutput();

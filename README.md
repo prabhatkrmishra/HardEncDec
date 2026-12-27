@@ -72,8 +72,10 @@ password on its first line.
 Exit codes are `0` for success, `1` for an error (or partial batch), and `2`
 for a cancelled operation. Interactive terminals show ANSI colors, section
 rules, a derivation spinner, and a width-aware progress bar (falling back to
-ASCII when UTF-8 is unavailable). Set `NO_COLOR=1` or `TERM=dumb` to disable
-colors; piped and redirected output stays plain.
+ASCII when UTF-8 is unavailable). Set `NO_COLOR=1` to turn off colors while keeping
+live updates. With `TERM=dumb`, the CLI skips ANSI controls and animations, prints
+progress only at completion and hides password input even if you press Ctrl+R.
+Piped and redirected output stays plain.
 
 ### Single-file examples
 

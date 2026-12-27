@@ -119,9 +119,9 @@ All six Linux test groups passed. The x64 cross-build ran key generation, v3 rec
 - [x] Commit the password handling and regression tests together.
 
 ## 2 — Terminal capabilities
-- [ ] Skip cursor controls and animations on terminals without escape sequence support, independently of color preferences.
-- [ ] Reread the capability checks and their callers, exercise plain and colorless terminals and cancellation, and fix any issues.
-- [ ] Commit the terminal checks and tests together.
+- [x] Skip cursor controls and animations on terminals without escape sequence support, independently of color preferences.
+- [x] Reread the capability checks and their callers, exercise plain and colorless terminals and cancellation, and fix any issues.
+- [x] Commit the terminal checks and tests together.
 
 ## 3 — Narrow terminal layouts
 - [ ] Fit progress updates, the spinner and the fallback banner to the available columns.

@@ -62,7 +62,7 @@ static bool getPassword(const std::string& operation, SecureString& password, bo
 }
 
 static void showHeader() {
-    if (isInteractive() && isOutputInteractive()) std::cout << style::clearScreen << std::flush;
+    if (isInteractive() && supportsAnsi()) std::cout << style::clearScreen << std::flush;
     std::cout << style::banner(std::string("HardEncDec ") + APP_VERSION, "AES-256-GCM file encryption");
 }
 
@@ -472,7 +472,7 @@ static bool processFile(Options options, BatchSession* batch = nullptr) {
     SecureString& password = reuse ? *batch->password : local;
     if (options.password) {
         if (password.value.empty()) {
-            if (isInteractive() && isOutputInteractive()) {
+            if (isInteractive() && supportsAnsi()) {
                 std::cout << style::dim("Ctrl+R toggles password visibility. Esc cancels.") << '\n';
             }
             // Never reuse a partial or unconfirmed password on the next file.
@@ -847,7 +847,7 @@ void checkDerivationCancelled() {
     // The OpenSSL call cannot be interrupted. Unwinding would wait for its
     // future. Only during derivation, before any scratch file is opened, the
     // CLI can stop together with the worker without leaving a partial output.
-    const bool cleared = isOutputInteractive();
+    const bool cleared = supportsAnsi();
     if (cleared) std::cout << style::clearLine << std::flush;
     const char* prefix = cleared ? "" : "\n";
     if (supportsColor(true)) std::cerr << prefix << "\033[33mCancelled.\033[0m\n" << std::flush;
